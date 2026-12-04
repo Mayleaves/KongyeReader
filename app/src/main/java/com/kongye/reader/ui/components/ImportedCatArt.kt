@@ -569,7 +569,7 @@ internal fun DrawScope.drawMinimalLoaf(dark: Boolean, time: Float, bodyColor: Co
 
 internal fun DrawScope.drawMinimalSplash(dark: Boolean, time: Float) {
     assetGroup("m-splash-bg", time) {
-        drawPath(ImportedCatPaths.p40, Color(0xFF000000), alpha = 1.0f)
+        drawPath(ImportedCatPaths.p40, (if (dark) Color(0xFF121214) else Color.White), alpha = 1.0f)
     }
     assetGroup("m-splash-cat", time) {
         withTransform({ translate(187.5f, 316.0f); scale(1.22f, 1.22f, pivot = Offset.Zero); translate(-100.0f, -96.0f) }) {
@@ -606,7 +606,7 @@ internal fun DrawScope.drawMinimalSplash(dark: Boolean, time: Float) {
     }
     assetGroup("m-hero-right-leaf", time) {
         assetGroup("m-hero-leaf-outline", time) {
-            drawPath(ImportedCatPaths.p47, Color(0xFF000000), alpha = 1.0f)
+            drawPath(ImportedCatPaths.p47, (if (dark) Color(0xFF121214) else Color.White), alpha = splashProgress(time, 0.85f, 0.3f))
             assetStroke(ImportedCatPaths.p47, (if (dark) Color(0xFFF4F4F5) else Color(0xFF1B1B1B)), 4.5f, StrokeCap.Round, StrokeJoin.Round, 1.0f, 1f)
         }
         assetGroup("m-hero-leaf-vein", time) {

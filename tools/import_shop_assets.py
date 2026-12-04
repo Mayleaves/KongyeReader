@@ -627,6 +627,8 @@ for _, out in icon_jobs:
     v.append(g)
     ET.indent(v)
     ET.ElementTree(v).write(out, encoding='utf-8', xml_declaration=True)
+from update_classic_sunset_icon import update as update_classic_sunset_icon
+update_classic_sunset_icon()
 for key, color in icon_bg.items():
     (RES / 'mipmap-anydpi-v26' / f'ic_launcher_{key}.xml').write_text(f'''<?xml version="1.0" encoding="utf-8"?>
 <!-- 生成：tools/import_shop_assets.py -->

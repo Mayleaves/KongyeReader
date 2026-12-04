@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.kongye.reader.ui.components.drawImportedFocus
 import com.kongye.reader.ui.components.drawImportedSplash
+import com.kongye.reader.ui.components.drawMinimalSplash
 import com.kongye.reader.ui.components.drawImportedHappy
 import com.kongye.reader.ui.components.drawImportedSleep
 import com.kongye.reader.ui.components.drawImportedLoaf
@@ -94,8 +95,43 @@ class VisualRegression : Instrumentation() {
                     }
                     save(bitmap, "splash-${if (dark) "dark" else "light"}-$time")
                     bitmap.recycle()
+                    val minimal = render(750, 1624) {
+                        drawContext.transform.scale(2f, 2f, Offset.Zero)
+                        drawMinimalSplash(dark, time)
+                    }
+                    val background = minimal.getPixel(10, 10) and 0xFFFFFF
+                    check(background == if (dark) 0x121214 else 0xFFFFFF) { "Minimal splash background is incorrect" }
+                    if (time >= 1.3f) {
+                        check((minimal.getPixel(450, 766) and 0xFFFFFF) == background) { "Minimal right leaf filled black" }
+                    }
+                    save(minimal, "minimal-splash-${if (dark) "dark" else "light"}-$time")
+                    minimal.recycle()
                 }
-                finish(0, Bundle().apply { putString("result", "PASS: classic splash captured at four animation stages in light and dark themes") })
+                for (id in listOf("default", "sunset", "gold", "neon", "minlight", "minimal", "mingold", "minneon", "pixel", "minpixel")) {
+                    val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(bitmap)
+                    val bg = if (id == "default") android.graphics.Color.WHITE else targetContext.getColor(targetContext.resources.getIdentifier("ic_launcher_bg_$id", "color", targetContext.packageName))
+                    canvas.drawColor(bg)
+                    val name = if (id == "default") "ic_launcher_foreground" else "ic_launcher_fg_$id"
+                    val resource = targetContext.resources.getIdentifier(name, "drawable", targetContext.packageName)
+                    val drawable = targetContext.getDrawable(resource)!!
+                    drawable.setBounds(0, 0, 512, 512)
+                    drawable.draw(canvas)
+                    save(bitmap, "launcher-$id")
+                    bitmap.recycle()
+                }
+                val pm = targetContext.packageManager
+                val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(targetContext.packageName)
+                try {
+                    for ((id, alias) in listOf("default" to "LauncherDefault", "neon" to "LauncherNeon", "minpixel" to "LauncherMinPixel", "minlight" to "LauncherMinLight")) {
+                        repeat(2) {
+                            com.kongye.reader.data.AppIcon.apply(targetContext, id)
+                            val entries = pm.queryIntentActivities(launchIntent, 0)
+                            check(entries.size == 1 && entries.single().activityInfo.name == "com.kongye.reader.$alias") { "Icon switch must expose exactly the selected launcher" }
+                        }
+                    }
+                } finally { com.kongye.reader.data.AppIcon.apply(targetContext, "default") }
+                finish(0, Bundle().apply { putString("result", "PASS: classic/minimal splash artwork, ten launcher previews and single-entry icon switching") })
                 return
             }
             if (signTypographyOnly) {

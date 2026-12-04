@@ -282,7 +282,11 @@ for name in ('Focus', 'Happy', 'Sleep', 'Loaf', 'Splash'):
         for el in root.iter():
             if el.get('class'):
                 el.set('class', ' '.join('m-' + c for c in el.get('class').split()))
-    lines = emit(light, dark, classes(light), classes(dark))
+    light_css, dark_css = classes(light), classes(dark)
+    if name == 'Splash':
+        light_css = {'m-' + key: value for key, value in light_css.items()}
+        dark_css = {'m-' + key: value for key, value in dark_css.items()}
+    lines = emit(light, dark, light_css, dark_css)
     params = ''
     if name in ('Focus', 'Happy', 'Sleep'):
         lines = leafify(lines, 'm-min-leaf', plain=name == 'Focus')
@@ -587,6 +591,9 @@ for file, mono in [('ic_launcher_foreground.xml',False),('ic_launcher_monochrome
     v = vector(mono)
     ET.indent(v)
     ET.ElementTree(v).write(RES / 'drawable' / file,encoding='utf-8',xml_declaration=True)
+
+from update_classic_sunset_icon import update as update_launcher_layout
+update_launcher_layout()
 
 def widget_vector(dark=False):
     root = ET.parse(OUT / ('home-focus-dark.svg' if dark else 'home-focus.svg')).getroot()
