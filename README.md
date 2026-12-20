@@ -1,14 +1,24 @@
 # 空叶阅读
 
-[下载APK](https://github.com/Mayleaves/KongyeReader/releases/latest) · [更新日志](CHANGELOG.md)
+**安安静静读一本书。**
 
-安安静静读一本书。
+空叶阅读是一款 Android 本地 TXT / EPUB 阅读器。你可以离线查词、编辑章节、查看阅读报告。首页的黑猫会跟着指尖转动眼睛，每读一分钟就能攒一片叶子，用来领养动物、装扮猫园。
 
-空叶阅读是一款 Android 本地 TXT / EPUB 阅读器，以黑白手绘界面和黑猫陪伴阅读。支持离线阅读、查词、编辑与阅读统计，也可以用阅读积累的叶子领养动物、装扮猫园。
+[下载 APK](https://github.com/Mayleaves/KongyeReader/releases/latest) · [更新日志](CHANGELOG.md) · [从源码构建](#从源码构建)
 
-- 支持 Android 8.0 及以上系统。
-- 包名：`com.kongye.reader`。
-- 书籍和阅读记录保存在本机；云备份由用户自行配置 WebDAV 服务。
+支持 Android 8.0 及以上版本。书籍和阅读记录保存在本机，也可自行配置 WebDAV 云备份。
+
+## 软件截图
+
+| 首页 | 书架 | 正文排版 | 夜间阅读 |
+| :---: | :---: | :---: | :---: |
+| <a href="docs/screenshots/home.png"><img src="docs/screenshots/home.png" width="210" alt="看板猫、今日阅读时长与继续阅读入口"></a> | <a href="docs/screenshots/bookshelf.png"><img src="docs/screenshots/bookshelf.png" width="210" alt="书架中的 TXT、EPUB 书籍和阅读进度"></a> | <a href="docs/screenshots/reader.png"><img src="docs/screenshots/reader.png" width="210" alt="米色纸张上的《巷口的旧书店》第一章"></a> | <a href="docs/screenshots/night.png"><img src="docs/screenshots/night.png" width="210" alt="深色背景下的滚动阅读界面"></a> |
+
+| 离线查词 | 阅读统计 | 阅读周报 | 猫园 |
+| :---: | :---: | :---: | :---: |
+| <a href="docs/screenshots/dictionary.png"><img src="docs/screenshots/dictionary.png" width="210" alt="长按正文选字，查看拼音和释义"></a> | <a href="docs/screenshots/statistics.png"><img src="docs/screenshots/statistics.png" width="210" alt="每周阅读时长、连续阅读天数与趋势"></a> | <a href="docs/screenshots/report.png"><img src="docs/screenshots/report.png" width="210" alt="阅读周报预览、主题切换与分享"></a> | <a href="docs/screenshots/garden.png"><img src="docs/screenshots/garden.png" width="210" alt="樱花背景下本周来访的七只动物"></a> |
+
+截图来自公开版，书架和阅读记录使用示例数据。点击图片可查看原图。
 
 ## 阅读与书架
 
@@ -52,18 +62,23 @@
 
 ## 从源码构建
 
-项目使用 Kotlin、Jetpack Compose 和 Gradle。需要 Android SDK 与 JDK 17 或以上版本，SDK 配置见 `app/build.gradle.kts`。
+项目使用 Kotlin、Jetpack Compose 和 Gradle，包名为 `com.kongye.reader`。准备好 Android SDK 37 和 JDK 25 后，使用 `local.properties` 中的 `sdk.dir` 或环境变量 `ANDROID_HOME` 指向 SDK 目录。
 
-Windows 本工作区先运行 `E:\Vibe Coding\Android\Open Android Build Shell.cmd`，使用其中配置的 JDK、SDK、Gradle 缓存和临时目录，再进入工程目录：
+在项目根目录执行以下命令构建公开版。
 
 ```bat
-cd /d "E:\Vibe Coding\Projects\KongyeReader"
 gradlew.bat :app:assembleRelease -Ppublic
 ```
 
-其他环境配置好 JDK、Android SDK 和 `local.properties` 后，在项目根目录运行相同的 Gradle 任务。依赖已经缓存时可加 `--offline`。
+macOS 和 Linux 使用 `./gradlew :app:assembleRelease -Ppublic`。依赖已经缓存时可加 `--offline`。
 
-构建产物为 `app/build/outputs/apk/release/app-release.apk`。目前 release 构建沿用本机 debug 签名；自行构建的 APK 与已有安装签名不一致时无法直接覆盖安装。
+应用的 Java 编译目标为 17。项目通过 [Gradle 守护进程配置](gradle/gradle-daemon-jvm.properties) 指定 JDK 25，可使用 Android Studio 自带的 JBR 25。[Gradle 的 JVM 选择规则](https://docs.gradle.org/current/userguide/gradle_daemon.html#sec:daemon_jvm_criteria)优先于 `JAVA_HOME`。
+
+构建产物为 `app/build/outputs/apk/release/app-release.apk`。当前 Release 构建沿用本机调试签名，自行构建的 APK 需要与已有安装签名一致才能覆盖安装。
+
+如果 NDK 装在 SDK 以外，可在本机的 `GRADLE_USER_HOME/gradle.properties` 中设置 `kongyeReader.ndkPath`，值为含 `source.properties` 的 NDK 根目录。未设置时沿用 Android Gradle 插件的默认查找方式。
+
+可在构建终端用 `python tools/verify_apks.py app/build/outputs/apk/release/app-release.apk` 验签。命令接受多个 APK 路径，使用 `JAVA_HOME` 和 Android SDK 中的稳定版 Build Tools。仅验签工具的 Java 进程获得加载原生库的权限。
 
 ### 字体与素材
 
