@@ -72,7 +72,7 @@ class AddedAchievementContext(private val ctx: AchieveCtx) {
         val completions=sessions.filter { it.finished }
         val best=byBook.filter { (id,list) ->
             val first=list.minOf { it.start }
-            completions.any { it.bookId!=id && it.end<=first }
+            completions.any { it.bookId!=id && (it.finishedAt ?: it.end)<=first }
         }.values.maxOfOrNull { list -> list.sumOf { it.millis } } ?: 0
         progress(best/60_000,30)
     }
@@ -97,13 +97,13 @@ class AddedAchievementContext(private val ctx: AchieveCtx) {
         progress(best.toLong(),12)
     }
     val letters by lazy {
-        val dates=sessions.filter { it.finished && chars(it.bookId)>200_000 }.map { Stats.date(it.end) }
+        val dates=sessions.filter { it.finished && chars(it.bookId)>200_000 }.map { Stats.date(it.finishedAt ?: it.end) }
         progress((dates.groupBy { it.year }.values.maxOfOrNull { it.map { d->d.monthValue }.distinct().size } ?: 0).toLong(),12)
     }
     val study get()=progress(ctx.profile.achievementMemory.editedBooks.size.toLong(),3)
     val world by lazy {
         val best=byBook.maxOfOrNull { (id,list) ->
-            minOf(list.map { Stats.date(it.start) }.distinct().size.toLong(),millis(id)/3_600_000)
+            minOf(Stats.byDay(list).size.toLong(),millis(id)/3_600_000)
                 .coerceAtMost(if(id in completed) 30 else 29)
         } ?: 0
         progress(best,30)

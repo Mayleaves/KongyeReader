@@ -49,7 +49,7 @@ internal class SignTypographyChecks(private val test: Instrumentation) {
                     } else {
                         bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                         try {
-                            PixelCopy.request(activity.window, bitmap!!, { result = it; ready.countDown() }, Handler(Looper.getMainLooper()))
+                            PixelCopy.request(activity.window, bitmap, { result = it; ready.countDown() }, Handler(Looper.getMainLooper()))
                         } catch (_: IllegalArgumentException) {
                             ready.countDown()
                         }

@@ -13,7 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -26,6 +25,7 @@ import com.kongye.reader.data.ReportStyles
 import com.kongye.reader.ui.Nav
 import com.kongye.reader.ui.components.*
 import com.kongye.reader.ui.theme.K
+import com.kongye.reader.ui.theme.windowSize
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -75,7 +75,7 @@ internal fun ReadingReportSheet(report: ReadingReportData, initialTheme: String?
             }
         }
     }
-    val previewHeight = (LocalConfiguration.current.screenHeightDp * 0.47f).dp.coerceIn(140.dp, 450.dp)
+    val previewHeight = (windowSize.height * 0.47f).coerceIn(140.dp, 450.dp)
     Sheet(true, onDismiss, scrollContent = true) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             T("分享阅读报告", 20.sp, K.c.ink, FontWeight.Bold, Modifier.weight(1f))

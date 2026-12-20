@@ -22,6 +22,8 @@ object Stats {
         TodayWidget.refresh(KongyeReaderApp.app)
     }
 
+    internal fun flushNow() = saver.flushNow()
+
     fun load() {
         _sessions.value = Store.read(FILE, ListSerializer(Session.serializer())) ?: emptyList()
     }
@@ -32,15 +34,7 @@ object Stats {
             val last = list.lastOrNull()
             // 同一本书、隔了不到 3 分钟又接着读，算作同一次
             val merge=last != null && last.bookId == s.bookId && s.start - last.end < 3 * 60_000 && date(last.start) == date(s.start)
-            val base=if(merge) last!!.copy(
-                    end = s.end,
-                    millis = last.millis + s.millis,
-                    pages = last.pages + s.pages,
-                    toChapter = s.toChapter.ifEmpty { last.toChapter },
-                    finished = last.finished || s.finished,
-                    bookChars = maxOf(last.bookChars,s.bookChars),
-                )
-            else s
+            val base = if (merge) mergeSessions(last, s) else s
             val old=if(merge) list.dropLast(1) else list
             val chars=maxOf(base.bookChars,Library.get(s.bookId)?.chars ?: 0)
             val animal=if(isCat(base) && base.gardenAnimal.isBlank()) {
@@ -52,6 +46,18 @@ object Stats {
         }
         saver.poke()
     }
+
+    /** 延续一次阅读，保留两段间的空档和第一次读完的时刻。 */
+    internal fun mergeSessions(last: Session, next: Session) = last.copy(
+        end = next.end,
+        millis = last.millis + next.millis,
+        pages = last.pages + next.pages,
+        toChapter = next.toChapter.ifEmpty { last.toChapter },
+        finished = last.finished || next.finished,
+        bookChars = maxOf(last.bookChars, next.bookChars),
+        activeSpans = last.spans() + next.spans(),
+        finishedAt = last.completionTime ?: next.completionTime,
+    )
 
     private fun visitorPool(profile: Profile)=profile.gardenAnimals.filter { Shop.wearer(it)!=null && profile.has(it) }.ifEmpty { listOf(Shop.MASCOT) }
 
@@ -89,23 +95,36 @@ object Stats {
 
     fun monday(d: LocalDate): LocalDate = d.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
 
-    fun byDay(list: List<Session>): Map<LocalDate, Long> {
-        val m = HashMap<LocalDate, Long>()
-        for (s in list) {
-            val d = date(s.start)
-            m[d] = (m[d] ?: 0L) + s.millis
+    fun byDay(list: List<Session>): Map<LocalDate, Long> = ReadingCalendar(list).days
+
+    /** 仅为图表和时间轴裁剪区间，跨日的一次阅读在同一统计周期内仍只有一条。 */
+    fun inPeriod(list: List<Session>, first: LocalDate, last: LocalDate = first): List<Session> {
+        val z = zone
+        val from = first.atStartOfDay(z).toInstant().toEpochMilli()
+        val until = last.plusDays(1).atStartOfDay(z).toInstant().toEpochMilli()
+        return list.mapNotNull { s ->
+            if (s.end < from || s.start >= until) return@mapNotNull null
+            if (s.start >= from && s.end < until) return@mapNotNull s
+            val spans = s.spans().mapNotNull { it.clip(from, until) }
+            val completion = s.completionTime?.takeIf { it >= from && it < until }
+            val start = spans.firstOrNull()?.start ?: completion ?: return@mapNotNull null
+            s.copy(
+                start = start,
+                end = spans.lastOrNull()?.end ?: start,
+                millis = spans.sumOf { it.millis },
+                pages = if (s.end <= until && spans.isNotEmpty()) s.pages else 0,
+                finished = completion != null,
+                finishedAt = completion,
+                activeSpans = spans,
+            )
         }
-        return m
     }
 
-    fun todayMillis(list: List<Session>): Long {
-        val t = today()
-        return list.filter { date(it.start) == t }.sumOf { it.millis }
-    }
+    fun todayMillis(list: List<Session>): Long = inPeriod(list, today()).sumOf { it.millis }
 
     /** 连续阅读天数（今天没读的话从昨天往前数） */
     fun streak(list: List<Session>): Int {
-        val days = list.map { date(it.start) }.toHashSet()
+        val days = byDay(list).keys
         var d = today()
         if (d !in days) d = d.minusDays(1)
         var n = 0

@@ -33,6 +33,8 @@ object CatRest {
     private const val FILE = "cat-rest.json"
     private val saver = Debounced(50) { Store.write(FILE, CatWakeMemory.serializer(), _state.value) }
 
+    internal fun flushNow() = saver.flushNow()
+
     fun load() { _state.value = Store.read(FILE, CatWakeMemory.serializer()) ?: CatWakeMemory() }
 
     fun wake(totalMillis: Long, now: LocalDateTime = LocalDateTime.now()) {

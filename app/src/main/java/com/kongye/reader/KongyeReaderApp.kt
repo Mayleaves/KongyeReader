@@ -23,7 +23,12 @@ class KongyeReaderApp : Application() {
         Stats.bindAchievementHistory(Profiles.value)
         Store.io.launch { Dict.prepare() }
         // 读书换叶子、书架变化时看看有没有新成就
-        Store.io.launch { Stats.sessions.collect { Profiles.syncReading(it) } }
+        Store.io.launch {
+            Stats.sessions.collect {
+                // 与恢复的重新载入互斥，避免排队的旧记录给新档案发叶子。
+                synchronized(Profiles) { if (it === Stats.sessions.value) Profiles.syncReading(it) }
+            }
+        }
         Store.io.launch { Library.books.collect { Profiles.check() } }
     }
 

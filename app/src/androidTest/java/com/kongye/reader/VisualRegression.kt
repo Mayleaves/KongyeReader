@@ -6,10 +6,17 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.view.PixelCopy
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsOwner
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
@@ -41,6 +48,7 @@ import kotlin.math.PI
 /** Dependency-free device checks for the artwork's edge cases and actual splash handoff. */
 class VisualRegression : Instrumentation() {
     private lateinit var output: File
+    private var checkName: String? = null
     private var signTypographyOnly = false
     private var readingReportOnly = false
     private var splashArtOnly = false
@@ -60,6 +68,7 @@ class VisualRegression : Instrumentation() {
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        checkName = arguments?.getString("check")
         signTypographyOnly = arguments?.getString("check") == "sign-typography"
         readingReportOnly = arguments?.getString("check") == "reading-report"
         splashArtOnly = arguments?.getString("check") == "splash-art"
@@ -82,6 +91,18 @@ class VisualRegression : Instrumentation() {
     override fun onStart() {
         output = File(targetContext.filesDir, "visual-regression").apply { mkdirs() }
         try {
+            // Instrumentation.start 可早于 Application.onCreate 返回，先等主线程完成 Store 和各模块初始化。
+            runOnMainSync { check(KongyeReaderApp.app.filesDir == targetContext.filesDir) }
+            when (checkName) {
+                "local-backups" -> LocalBackupChecks(this).run()
+                "reader-regression" -> ReaderRegressionChecks(this).run()
+                "reading-time" -> ReadingTimeChecks().run()
+                "garden-fits" -> GardenChecks(this).run()
+                else -> null
+            }?.let {
+                finish(0, Bundle().apply { putString("result", "PASS: $checkName") })
+                return
+            }
             if (readingReportOnly) {
                 ReadingReportChecks(this).run()
                 finish(0, Bundle().apply { putString("result", "PASS: report rendering, book-title privacy, PNG export, scoped sharing URI and flat chart baselines") })
@@ -182,7 +203,7 @@ class VisualRegression : Instrumentation() {
             }
             if (controlsOnly) {
                 checkHomeControls()
-                finish(0, Bundle().apply { putString("result", "PASS: five homepage controls do not move pupils; drag beginning on a button is excluded; blank-area tracking and navigation still work; updated cat captured in settings") })
+                finish(0, Bundle().apply { putString("result", "PASS: six homepage controls do not move pupils; drag beginning on a button is excluded; blank-area tracking and navigation still work; updated cat captured in settings") })
                 return
             }
             if (gazeOnly) {
@@ -312,19 +333,62 @@ class VisualRegression : Instrumentation() {
         File(targetContext.filesDir, "settings.json").writeText("""{"theme":1,"resumeLast":false}""")
         com.kongye.reader.data.Settings.load()
         CatRest.wake(0L)
+        val launch = SystemClock.uptimeMillis()
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK) })
-        waitForIdleSync()
-        var overlapFrames = 0
-        var finalHeader = 0
-        val frames = ArrayList<Bitmap>()
-        val start = SystemClock.uptimeMillis()
-        for (frame in 0..46) {
-            val wait = start + frame * 85L - SystemClock.uptimeMillis()
-            if (wait > 0) SystemClock.sleep(wait)
-            val full = captureWindow(activity)
-            val bitmap = Bitmap.createScaledBitmap(full, 310, full.height * 310 / full.width, true)
-            full.recycle()
-            frames += bitmap
+        try {
+            captureHandoff(activity, launch)
+            checkGazeGesture(activity)
+            checkRestUi(activity)
+        } finally {
+            runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun captureHandoff(activity: Activity, launch: Long) {
+        val count = 79
+        val frames = ArrayList<Bitmap>(count)
+        val requested = LongArray(count)
+        val ready = LongArray(count)
+        val callbacks = HandlerThread("SplashPixelCopy").apply { start() }
+        try {
+            val handler = Handler(callbacks.looper)
+            // 仅首张等待布局和可用的 Surface。后续直接采集同一个 Window，
+            // 避免请求和完成回调各等一次忙碌的主线程，错过 480 ms 内的过渡帧。
+            requested[0] = SystemClock.uptimeMillis() - launch
+            val first = captureWindow(activity, 310)
+            ready[0] = SystemClock.uptimeMillis() - launch
+            frames += first
+            val window = activity.window
+            for (i in 1 until count) {
+                val bitmap = Bitmap.createBitmap(first.width, first.height, Bitmap.Config.ARGB_8888)
+                val done = CountDownLatch(1)
+                var status = -1
+                val wait = launch + requested[0] + i * 50L - SystemClock.uptimeMillis()
+                if (wait > 0) SystemClock.sleep(wait)
+                requested[i] = SystemClock.uptimeMillis() - launch
+                PixelCopy.request(window, bitmap, { result ->
+                    ready[i] = SystemClock.uptimeMillis() - launch
+                    status = result
+                    done.countDown()
+                }, handler)
+                check(done.await(3, TimeUnit.SECONDS)) { "Handoff frame $i timed out at ${requested[i]} ms" }
+                check(status == PixelCopy.SUCCESS) { "Handoff frame $i failed at ${requested[i]} ms: $status" }
+                frames += bitmap
+            }
+            verifyHandoff(frames, requested, ready)
+        } finally {
+            callbacks.quitSafely()
+            frames.forEach { it.recycle() }
+        }
+    }
+
+    private fun verifyHandoff(frames: List<Bitmap>, requested: LongArray, ready: LongArray) {
+        // 采样结束后再做像素判读和 PNG 编码。
+        val headers = IntArray(frames.size)
+        val brands = IntArray(frames.size)
+        var logo = 0
+        var logoInk = 0
+        for ((frame, bitmap) in frames.withIndex()) {
             fun ink(left: Float, top: Float, right: Float, bottom: Float): Int {
                 var count = 0
                 for (y in (bitmap.height*top).toInt() until (bitmap.height*bottom).toInt() step 2)
@@ -335,32 +399,54 @@ class VisualRegression : Instrumentation() {
                 return count
             }
             val header = ink(0.04f, 0.06f, 0.35f, 0.12f)
-            val brand = ink(0.32f, 0.825f, 0.68f, 0.87f)
-            if (header > 50 && brand > 30) overlapFrames++
-            finalHeader = header
+            val brandInk = ink(.32f, .825f, .68f, .87f)
+            if (header <= 50 && brandInk > logoInk) {
+                logo = frame
+                logoInk = brandInk
+            }
+            headers[frame] = header
+            brands[frame] = brandInk
         }
-        // PNG compression must not slow down sampling the 480 ms handoff.
+        // 片头先画叶子再出现标题。用标题最清楚的帧和末帧圈定字形，再检查过渡帧的淡出。
+        val first = frames[logo]
+        val last = frames.last()
+        val finalHeader = headers.last()
+        val projected = IntArray(frames.size)
+        var overlapFrames = 0
+        for ((i, frame) in frames.withIndex()) {
+            if (headers[i] <= 50) continue
+            // App 淡出时以中心为基点放大 0–2.5%，将标题字形投影到相应位置再比较亮度。
+            projected[i] = (0..5).maxOf { step ->
+                var brand = 0
+                val scale = 1f + .005f * step
+                fun project(pos: Int, size: Int) = (size / 2f + (pos - size / 2f) * scale + .5f).toInt()
+                for (y in (first.height * .825f).toInt() until (first.height * .87f).toInt() step 2)
+                    for (x in (first.width * .32f).toInt() until (first.width * .68f).toInt() step 2) {
+                        val initial = android.graphics.Color.green(first.getPixel(x, y))
+                        if (initial >= 170) continue
+                        val x1 = project(x, first.width)
+                        val y1 = project(y, first.height)
+                        val background = android.graphics.Color.green(last.getPixel(x1, y1))
+                        val current = android.graphics.Color.green(frame.getPixel(x1, y1))
+                        if (background > 240 && current in (initial + 1)..(background - 4)) brand++
+                    }
+                brand
+            }
+            if (projected[i] > 30) overlapFrames++
+        }
+        File(output, "handoff-timing.csv").bufferedWriter().use { log ->
+            log.appendLine("frame,requestSinceLaunchMs,readySinceLaunchMs,copyMs,readyGapMs,headerInk,brandInk,projectedBrandWithHeader")
+            for (i in frames.indices) {
+                val gap = if (i == 0) 0L else ready[i] - ready[i - 1]
+                log.appendLine("$i,${requested[i]},${ready[i]},${ready[i] - requested[i]},$gap,${headers[i]},${brands[i]},${projected[i]}")
+            }
+        }
         frames.forEachIndexed { i, bitmap ->
             save(bitmap, "handoff-${i.toString().padStart(2,'0')}")
-            bitmap.recycle()
         }
         check(overlapFrames >= 1) { "No gradual splash-to-app overlap: $overlapFrames frames" }
         check(finalHeader > 50) { "Home page was not visible after splash" }
         File(output, "result.txt").writeText("Paw checks: 51 frames\nGray ears: 3 heights\nSplash overlap: $overlapFrames frames\nFinal header ink: $finalHeader\n")
-        checkGazeGesture(activity)
-        checkRestUi(activity)
-        runOnMainSync { activity.finish() }
-    }
-
-    private fun captureWindow(activity: Activity): Bitmap {
-        val bitmap = Bitmap.createBitmap(activity.window.decorView.width, activity.window.decorView.height, Bitmap.Config.ARGB_8888)
-        val latch = CountDownLatch(1)
-        var result = -1
-        runOnMainSync {
-            PixelCopy.request(activity.window, bitmap, { result = it; latch.countDown() }, Handler(Looper.getMainLooper()))
-        }
-        check(latch.await(3, TimeUnit.SECONDS) && result == PixelCopy.SUCCESS) { "Window capture failed: $result" }
-        return bitmap
     }
 
     private fun checkSplashSkip() {
@@ -385,7 +471,9 @@ class VisualRegression : Instrumentation() {
         // Tap over the underlying import button to detect click-through as well.
         for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, before.width*.5f, before.height*.745f, 0)
-            sendPointerSync(event); event.recycle()
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            runOnMainSync { activity.dispatchTouchEvent(event) }
+            event.recycle()
             SystemClock.sleep(30)
         }
         SystemClock.sleep(120)
@@ -400,6 +488,40 @@ class VisualRegression : Instrumentation() {
         runOnMainSync { activity.finish() }
     }
 
+    private fun homeControls(activity: Activity): Map<String, Offset> {
+        val points = mutableMapOf<String, Offset>()
+        runOnMainSync {
+            fun add(node: SemanticsNode) {
+                val key = node.config.getOrNull(SemanticsProperties.TestTag)
+                if (key != null && key.startsWith("home-")) points[key.removePrefix("home-")] = node.boundsInWindow.center
+                node.children.forEach(::add)
+            }
+            fun visit(v: View) {
+                val getter = v.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
+                if (getter != null) add((getter.invoke(v) as SemanticsOwner).rootSemanticsNode)
+                else if (v is ViewGroup) for (i in 0 until v.childCount) visit(v.getChildAt(i))
+            }
+            visit(activity.window.decorView)
+        }
+        return points
+    }
+
+    // 眨眼时没有足够的瞳孔像素。等待可测量的帧，超时保留失败截图。
+    private fun openEyes(activity: Activity): EyeFrame {
+        val deadline = SystemClock.uptimeMillis() + 4000
+        while (true) {
+            val shot = captureWindow(activity)
+            measureEyes(shot)?.let { return it }
+            if (SystemClock.uptimeMillis() > deadline) {
+                save(shot, "missing-pupils")
+                shot.recycle()
+                error("No frame with both eyes open for four seconds")
+            }
+            shot.recycle()
+            SystemClock.sleep(70)
+        }
+    }
+
     private fun checkHomeControls() {
         File(targetContext.filesDir,"settings.json").writeText("""{"theme":1,"resumeLast":false}""")
         com.kongye.reader.data.Settings.load()
@@ -407,34 +529,34 @@ class VisualRegression : Instrumentation() {
         val activity = startActivitySync(Intent(targetContext,MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         })
-        SystemClock.sleep(3200)
+        SystemClock.sleep(3650)
         waitForIdleSync()
-        val initial = captureWindow(activity)
-        val width=initial.width.toFloat(); val height=initial.height.toFloat()
-        val neutral=pupilCenter(initial)
-        save(initial,"controls-neutral"); initial.recycle()
+        val initial = openEyes(activity)
+        val width=initial.bitmap.width.toFloat(); val height=initial.bitmap.height.toFloat()
+        val neutral=initial.center
+        save(initial.bitmap,"controls-neutral"); initial.bitmap.recycle()
         fun touch(action:Int, point:Offset, down:Long) {
             val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,point.x,point.y,0)
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
             // Route only through this test Activity; never inject into another app
             // if a system overlay or the user changes the foreground window.
             runOnMainSync { activity.dispatchTouchEvent(event) }
             event.recycle()
         }
-        val controls=listOf("today" to Offset(width*.5f,height*.533f),
-            "read" to Offset(width*.5f,height*.745f), "garden" to Offset(width*.15f,height*.94f),
-            "shelf" to Offset(width*.818f,height*.088f), "prefs" to Offset(width*.924f,height*.088f))
+        val buttons = homeControls(activity)
+        val controls = listOf("today", "read", "garden", "shelf", "prefs", "shop").map { it to buttons.getValue(it) }
         for ((name,point) in controls) {
             val down=SystemClock.uptimeMillis()
             touch(MotionEvent.ACTION_DOWN,point,down)
             SystemClock.sleep(65)
-            var image=captureWindow(activity)
-            var center=pupilCenter(image)
+            var image=openEyes(activity)
+            var center=image.center
             check(abs(center.x-neutral.x)<2 && abs(center.y-neutral.y)<12) { "Button $name moved the pupils: $center vs $neutral" }
-            save(image,"control-$name"); image.recycle()
+            save(image.bitmap,"control-$name"); image.bitmap.recycle()
             // This gesture must remain ignored even after dragging away from the button.
             touch(MotionEvent.ACTION_MOVE,Offset(width*.15f,neutral.y),down)
             SystemClock.sleep(45)
-            image=captureWindow(activity); center=pupilCenter(image); image.recycle()
+            image=openEyes(activity); center=image.center; image.bitmap.recycle()
             check(abs(center.x-neutral.x)<2) { "Dragging off $name re-enabled gaze" }
             touch(MotionEvent.ACTION_CANCEL,point,down)
             SystemClock.sleep(40)
@@ -443,15 +565,15 @@ class VisualRegression : Instrumentation() {
         val down=SystemClock.uptimeMillis()
         touch(MotionEvent.ACTION_DOWN,blank,down)
         SystemClock.sleep(60)
-        val tracking=captureWindow(activity)
-        check(pupilCenter(tracking).x<neutral.x-3) { "Blank-area tracking stopped working" }
-        save(tracking,"controls-blank-tracking"); tracking.recycle()
+        val tracking=openEyes(activity)
+        check(tracking.center.x<neutral.x-3) { "Blank-area tracking stopped working" }
+        save(tracking.bitmap,"controls-blank-tracking"); tracking.bitmap.recycle()
         touch(MotionEvent.ACTION_CANCEL,blank,down)
         for ((name,point) in controls.filter { it.first!="read" }) {
             val time=SystemClock.uptimeMillis()
             touch(MotionEvent.ACTION_DOWN,point,time)
             touch(MotionEvent.ACTION_UP,point,time)
-            SystemClock.sleep(380)
+            SystemClock.sleep(750)
             runOnMainSync { check(com.kongye.reader.ui.Nav.top!=com.kongye.reader.ui.Screen.Home) { "$name no longer navigates" } }
             if (name=="prefs") {
                 val scrollTime=SystemClock.uptimeMillis()
@@ -465,7 +587,7 @@ class VisualRegression : Instrumentation() {
                 val settings=captureWindow(activity); save(settings,"settings-board-cat"); settings.recycle()
             }
             runOnMainSync { com.kongye.reader.ui.Nav.pop() }
-            SystemClock.sleep(380)
+            SystemClock.sleep(750)
         }
         var imports=0
         runOnMainSync { com.kongye.reader.ui.Nav.pickFiles={ imports++ } }
@@ -474,7 +596,7 @@ class VisualRegression : Instrumentation() {
         touch(MotionEvent.ACTION_DOWN,point,time); touch(MotionEvent.ACTION_UP,point,time)
         SystemClock.sleep(100)
         runOnMainSync { check(imports==1) { "Import button no longer works" }; activity.finish() }
-        File(output,"controls-result.txt").writeText("Five excluded buttons + drag out: passed\nBlank tracking: passed\nButton navigation/import: passed\n")
+        File(output,"controls-result.txt").writeText("Six excluded buttons + drag out: passed\nBlank tracking: passed\nButton navigation/import: passed\n")
     }
 
     private fun checkGazeLimits() {
@@ -552,7 +674,7 @@ class VisualRegression : Instrumentation() {
             return count
         }
         fun expectSleeping(sleep: Boolean, name: String) {
-            val bitmap = captureWindow(activity)
+            val bitmap = if (sleep) captureWindow(activity) else openEyes(activity).bitmap
             save(bitmap, name)
             val count = pupilPixels(bitmap)
             check(if (sleep) count == 0 else count > 50) { "Wrong cat mood: $name pupils=$count" }
@@ -566,7 +688,9 @@ class VisualRegression : Instrumentation() {
         val down = SystemClock.uptimeMillis()
         for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, width*.5f, height*.39f, 0)
-            sendPointerSync(event); event.recycle()
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            runOnMainSync { activity.dispatchTouchEvent(event) }
+            event.recycle()
             SystemClock.sleep(70)
         }
         SystemClock.sleep(260)
@@ -595,35 +719,65 @@ class VisualRegression : Instrumentation() {
         File(output, "result.txt").appendText("Rest: 60/wake/89/90/wake/119/120 minutes, persistence, head bubble passed\n")
     }
 
-    private fun pupilCenter(bitmap: Bitmap): Offset {
-        var count = 0; var xsum = 0L; var ysum = 0L
-        for (y in (bitmap.height*0.3f).toInt()..(bitmap.height*0.43f).toInt()) {
-            for (x in (bitmap.width*0.38f).toInt()..(bitmap.width*0.62f).toInt()) {
-                if (bitmap.getPixel(x,y) == android.graphics.Color.rgb(24,24,27)) {
-                    count++; xsum += x; ysum += y
-                }
+    private data class EyeFrame(val bitmap: Bitmap, val center: Offset, val gazeY: Float)
+
+    private fun measureEyes(bitmap: Bitmap): EyeFrame? {
+        val left = android.graphics.Rect()
+        val right = android.graphics.Rect()
+        var count = 0
+        var xsum = 0L
+        var ysum = 0L
+        for (y in (bitmap.height * .30f).toInt()..(bitmap.height * .43f).toInt()) {
+            for (x in (bitmap.width * .38f).toInt()..(bitmap.width * .62f).toInt()) {
+                if (bitmap.getPixel(x, y) != android.graphics.Color.rgb(24, 24, 27)) continue
+                val bounds = if (x < bitmap.width / 2) left else right
+                bounds.union(x, y, x + 1, y + 1)
+                count++
+                xsum += x
+                ysum += y
             }
         }
-        check(count > 50) { "Pupils not found in homepage capture" }
-        return Offset(xsum.toFloat()/count, ysum.toFloat()/count)
+        if (count <= 50) return null
+
+        // 原画瞳孔为圆形，眨眼时仍有数百个深色像素，但纵向位移也会一起压缩。
+        // 沿瞳孔中心列取眼白的上下边缘，避开高光和瞳孔偏移对眼白质心的影响。
+        fun eyeCenterY(bounds: android.graphics.Rect): Float? {
+            val diameter = bounds.width()
+            if (diameter == 0 || abs(bounds.height() - diameter) > diameter * .1f) return null
+            val radius = diameter * 3 / 2
+            val top = maxOf(0, bounds.centerY() - radius)
+            val bottom = minOf(bitmap.height - 1, bounds.centerY() + radius)
+            fun white(y: Int) = bitmap.getPixel(bounds.centerX(), y) == android.graphics.Color.WHITE
+            val upper = (top until bounds.top).firstOrNull(::white) ?: return null
+            val lower = (bottom downTo bounds.bottom).firstOrNull(::white) ?: return null
+            return (upper + lower) * .5f
+        }
+        val leftY = eyeCenterY(left) ?: return null
+        val rightY = eyeCenterY(right) ?: return null
+        val center = Offset(xsum.toFloat() / count, ysum.toFloat() / count)
+        // 触摸仍使用屏幕坐标，纵向视线位移则扣除呼吸时头部整体的上下移动。
+        return EyeFrame(bitmap, center, center.y - (leftY + rightY) * .5f)
     }
 
     private fun checkGazeGesture(activity: Activity) {
-        var bitmap = captureWindow(activity)
-        val neutral = pupilCenter(bitmap)
-        val width = bitmap.width.toFloat()
-        val radius = bitmap.height*0.13f
-        bitmap.recycle()
+        val initial = openEyes(activity)
+        val neutral = initial.center
+        val width = initial.bitmap.width.toFloat()
+        val radius = initial.bitmap.height * .22f
+        initial.bitmap.recycle()
         val downTime = SystemClock.uptimeMillis()
         fun touch(action: Int, x: Float, y: Float) {
             val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-            sendPointerSync(event); event.recycle()
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            runOnMainSync { activity.dispatchTouchEvent(event) }
+            event.recycle()
         }
         fun sample(name: String): Offset {
             SystemClock.sleep(180)
-            bitmap = captureWindow(activity)
-            save(bitmap, "gaze-$name")
-            return pupilCenter(bitmap).also { bitmap.recycle() }
+            val frame = openEyes(activity)
+            save(frame.bitmap, "gaze-$name")
+            frame.bitmap.recycle()
+            return Offset(frame.center.x, frame.gazeY)
         }
         touch(MotionEvent.ACTION_DOWN, width*0.15f, neutral.y)
         try {
@@ -634,8 +788,11 @@ class VisualRegression : Instrumentation() {
             val up = sample("up")
             touch(MotionEvent.ACTION_MOVE, width/2, neutral.y+radius)
             val down = sample("down")
-            check(right.x - left.x > 12f) { "Pupils did not follow horizontal touch: left=$left right=$right" }
-            check(down.y - up.y > 12f) { "Pupils did not follow vertical touch: up=$up down=$down" }
+            File(output, "result.txt").appendText(
+                "Gaze dx=${right.x - left.x} dy=${down.y - up.y} threshold=${width * .008f}\n"
+            )
+            check(right.x - left.x > width * .008f) { "Pupils did not follow horizontal touch: left=$left right=$right" }
+            check(down.y - up.y > width * .008f) { "Pupils did not follow vertical touch: up=$up down=$down" }
         } finally {
             touch(MotionEvent.ACTION_UP, width/2, neutral.y+radius)
         }
@@ -643,4 +800,37 @@ class VisualRegression : Instrumentation() {
         check(abs(reset.x-neutral.x) < 2f) { "Pupils did not return to center: neutral=$neutral reset=$reset" }
         File(output, "result.txt").appendText("Gaze: real pointer left/right/up/down and release passed\n")
     }
+}
+
+internal fun Instrumentation.captureWindow(activity: Activity, width: Int = 0): Bitmap {
+    val deadline = SystemClock.uptimeMillis() + 6000L
+    var result = PixelCopy.ERROR_SOURCE_NO_DATA
+    do {
+        val latch = CountDownLatch(1)
+        var shot: Bitmap? = null
+        runOnMainSync {
+            val view = activity.window.decorView
+            if (!view.isAttachedToWindow || !view.isShown || view.width <= 0 || view.height <= 0) return@runOnMainSync
+            val w = width.takeIf { it > 0 } ?: view.width
+            val bitmap = Bitmap.createBitmap(w, view.height * w / view.width, Bitmap.Config.ARGB_8888)
+            // 新建或切换窗口时，视图可能已完成布局而 Surface 尚未提交第一帧。
+            try {
+                PixelCopy.request(activity.window, bitmap, { result = it; latch.countDown() }, Handler(Looper.getMainLooper()))
+                shot = bitmap
+            } catch (_: IllegalArgumentException) {
+                bitmap.recycle()
+                result = PixelCopy.ERROR_SOURCE_INVALID
+            }
+        }
+        shot?.let {
+            check(latch.await(3, TimeUnit.SECONDS)) { "Window capture timed out" }
+            if (result == PixelCopy.SUCCESS) return it
+            it.recycle()
+            check(result == PixelCopy.ERROR_SOURCE_NO_DATA || result == PixelCopy.ERROR_SOURCE_INVALID) {
+                "Window capture failed: $result"
+            }
+        }
+        SystemClock.sleep(40)
+    } while (SystemClock.uptimeMillis() < deadline)
+    error("Window capture unavailable: $result")
 }

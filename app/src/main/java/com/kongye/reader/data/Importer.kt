@@ -42,13 +42,18 @@ object Importer {
             var lastId: String? = null
             var added = 0
             var existed = 0
+            var repaired = 0
             val errors = ArrayList<String>()
             uris.forEachIndexed { i, uri ->
                 if (uris.size > 1) withContext(Dispatchers.Main) { busy = "正在导入 ${i + 1}/${uris.size}" }
                 try {
-                    val (book, dup) = importOne(KongyeReaderApp.app, uri)
+                    val (book, result) = importOne(KongyeReaderApp.app, uri)
                     lastId = book.id
-                    if (dup) existed++ else added++
+                    when (result) {
+                        Result.ADDED -> added++
+                        Result.EXISTING -> existed++
+                        Result.REPAIRED -> repaired++
+                    }
                 } catch (e: ImportError) {
                     errors += e.message.orEmpty()
                 } catch (e: OutOfMemoryError) {
@@ -64,9 +69,14 @@ object Importer {
                     id == null -> failure = errors.firstOrNull() ?: "文件读取失败"
                     openAfter && uris.size == 1 -> Nav.openBook(id)
                     uris.size == 1 && existed == 1 -> Toast.show("这本书已经在书架上了")
+                    uris.size == 1 && repaired == 1 -> Toast.show("已修复书籍，保留了进度和书签")
                     uris.size == 1 -> Toast.show("已放上书架")
-                    errors.isEmpty() -> Toast.show("已导入 ${added + existed} 本")
-                    else -> Toast.show("导入 ${added + existed} 本，${errors.size} 本失败")
+                    else -> Toast.show(listOfNotNull(
+                        "已导入 $added 本",
+                        if (repaired > 0) "修复 $repaired 本" else null,
+                        if (existed > 0) "已有 $existed 本" else null,
+                        if (errors.isNotEmpty()) "${errors.size} 本失败" else null,
+                    ).joinToString("，"))
                 }
             }
         }
@@ -83,7 +93,9 @@ object Importer {
 
     private val sharedNames = HashMap<String, String>()
 
-    private fun importOne(ctx: Context, uri: Uri): Pair<Book, Boolean> {
+    private enum class Result { ADDED, EXISTING, REPAIRED }
+
+    private fun importOne(ctx: Context, uri: Uri): Pair<Book, Result> {
         val cr = ctx.contentResolver
         val name = displayName(cr, uri)
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -95,20 +107,44 @@ object Importer {
             input.use { DigestInputStream(it, md).use { d -> tmp.outputStream().use { o -> d.copyTo(o, 64 * 1024) } } }
             if (uri.scheme == "file" && uri.path?.startsWith(ctx.cacheDir.absolutePath) == true) File(uri.path!!).delete()
             val fp = md.digest().joinToString("") { "%02x".format(it) }
-            Library.findByFingerprint(fp)?.let { return it to true }
+            if (Library.indexUnreadable) throw ImportError("当前书架索引无法读取，请先恢复有效备份")
+            val previous = Library.findByFingerprint(fp)
+            if (previous != null && !Library.needsRepair(previous)) return previous to Result.EXISTING
             if (tmp.length() == 0L) throw ImportError("这是一个空文件")
             val head = ByteArray(4)
             tmp.inputStream().use { it.read(head) }
-            val zip = head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()
-            val id = newId()
-            val dir = Library.dir(id).apply { mkdirs() }
+            val zip = head.contentEquals(byteArrayOf(0x50, 0x4b, 0x03, 0x04))
+            val id = previous?.id ?: newId()
+            // 在同一文件系统中单独解析，任何读写错误都不能清理原书目录。
+            val dir = File(ctx.cacheDir, "parsed-${System.nanoTime()}")
+            check(dir.mkdirs())
             try {
                 val book = (if (zip) importEpub(tmp, dir, id, name, fp) else importTxt(tmp, dir, id, name, fp))
                     .copy(sourceName = name)
                 File(dir, "recognized.json").writeText(Store.json.encodeToString(Book.serializer(), book))
                 if (zip) tmp.copyTo(File(dir, "source.epub"), overwrite = true)
-                Library.add(book)
-                return book to false
+                if (previous != null) return synchronized(Library) {
+                    val current = checkNotNull(Library.get(id))
+                    check(current.fingerprint == fp)
+                    // 解析期间可能已完成另一次恢复，此时必须保留刚恢复的手工修改。
+                    if (!Library.needsRepair(current)) {
+                        dir.deleteRecursively()
+                        current to Result.EXISTING
+                    } else repair(current, book, dir) to Result.REPAIRED
+                }
+                synchronized(Library) {
+                    val dest = Library.dir(id)
+                    val parent = checkNotNull(dest.parentFile)
+                    check(parent.isDirectory || parent.mkdirs())
+                    val restored = Library.findByFingerprint(fp)
+                    if (restored != null) {
+                        dir.deleteRecursively()
+                        return restored to Result.EXISTING
+                    }
+                    check(!dest.exists() && dir.renameTo(dest))
+                    Library.add(book)
+                }
+                return book to Result.ADDED
             } catch (e: Throwable) {
                 dir.deleteRecursively()
                 throw e
@@ -116,6 +152,52 @@ object Importer {
         } finally {
             tmp.delete()
         }
+    }
+
+    private fun repair(previous: Book, parsed: Book, staged: File): Book {
+        val content = Library.readContent(staged) ?: throw ImportError("无法恢复书籍正文")
+        val current = Library.dir(previous.id)
+        val parent = checkNotNull(current.parentFile)
+        check(parent.isDirectory || parent.mkdirs())
+        val saved = Library.repairCopy(Store.root, previous.id)
+        saved.parentFile?.mkdirs()
+        check(!saved.exists())
+        val cover = File(current, "cover")
+        if (cover.isFile) cover.copyTo(File(staged, "cover"), overwrite = true)
+        // 目录损坏时仍可能有手工改过的正文。保留和原书不同的旧文件，便于找回。
+        val oldText = File(current, "content.txt")
+        val recovery = File(current, "recovery")
+        if (recovery.isDirectory) check(recovery.copyRecursively(File(staged, "recovery")))
+        if (oldText.isFile && oldText.length() > 0 && oldText.readText() != content.text) {
+            oldText.copyTo(File(staged, "recovery/${System.currentTimeMillis()}.txt"))
+        }
+        val hadDirectory = current.exists()
+        if (hadDirectory) check(current.renameTo(saved))
+        try {
+            check(staged.renameTo(current))
+        } catch (e: Throwable) {
+            if (hadDirectory) check(saved.renameTo(current))
+            throw e
+        }
+        fun position(ch: Int, offset: Int): Pair<Int, Int> {
+            val i = ch.coerceIn(0, content.last)
+            val c = content.chapters[i]
+            return i to offset.coerceIn(0, c.end - c.start)
+        }
+        Library.update(previous.id) { old ->
+            val (chapter, offset) = position(old.chapter, old.offset)
+            old.copy(
+                chars = parsed.chars, chapterCount = parsed.chapterCount,
+                hasCover = File(current, "cover").isFile, chapter = chapter, offset = offset,
+                bookmarks = old.bookmarks.map { mark ->
+                    val (ch, off) = position(mark.chapter, mark.offset)
+                    mark.copy(chapter = ch, offset = off)
+                },
+            )
+        }
+        Library.flush()
+        if (hadDirectory) saved.deleteRecursively()
+        return checkNotNull(Library.get(previous.id))
     }
 
     private fun importTxt(file: File, dir: File, id: String, name: String, fp: String): Book {
@@ -159,7 +241,7 @@ object Importer {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
             if (o.outWidth > 0) {
-                Library.coverFile(id).writeBytes(bytes)
+                File(dir, "cover").writeBytes(bytes)
                 hasCover = true
             }
         }

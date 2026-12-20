@@ -11,6 +11,8 @@ object Settings {
 
     private val saver = Debounced(300) { Store.write(FILE, AppSettings.serializer(), _state.value) }
 
+    internal fun flushNow() = saver.flushNow()
+
     fun load() {
         _state.value = Store.read(FILE, AppSettings.serializer()) ?: AppSettings()
     }

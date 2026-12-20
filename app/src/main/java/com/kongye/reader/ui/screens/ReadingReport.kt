@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
 import com.kongye.reader.data.Shop
 import com.kongye.reader.data.Stats
 import com.kongye.reader.ui.components.drawGoldFocus
@@ -123,16 +125,18 @@ internal object ReadingReport {
     }
 
     internal fun animalBitmap(context: Context, id: String): Bitmap {
-        val bitmap = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(640, 640, Bitmap.Config.ARGB_8888)
         val animal = Shop.wearer(id) ?: Shop.wearer(Shop.MASCOT)!!
         if (animal.id !in Shop.kongyeCats) {
             val drawable = context.getDrawable(Shop.drawable(animal.res)) ?: return bitmap
             val w = drawable.intrinsicWidth.coerceAtLeast(1)
             val h = drawable.intrinsicHeight.coerceAtLeast(1)
             val scale = min(600f / w, 600f / h)
-            val canvas = Canvas(bitmap)
-            canvas.save(); canvas.translate(320f - w * scale / 2, 620f - h * scale); canvas.scale(scale, scale)
-            drawable.setBounds(0, 0, w, h); drawable.draw(canvas); canvas.restore()
+            Canvas(bitmap).withTranslation(320f - w * scale / 2, 620f - h * scale) {
+                scale(scale, scale)
+                drawable.setBounds(0, 0, w, h)
+                drawable.draw(this)
+            }
             return bitmap
         }
         val minimal = animal.id == Shop.MINCAT || animal.id == Shop.GOLDMIN

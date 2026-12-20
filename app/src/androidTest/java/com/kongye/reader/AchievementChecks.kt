@@ -3,11 +3,8 @@ package com.kongye.reader
 import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
-import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.setContent
@@ -16,6 +13,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,8 +29,6 @@ import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 internal class AchievementChecks(private val test: Instrumentation) {
     private val output=File(test.targetContext.filesDir,"achievement-checks").apply { mkdirs() }
@@ -176,26 +173,88 @@ internal class AchievementChecks(private val test: Instrumentation) {
         log.append("Legacy compatibility, one-time rewards, per-badge NEW persistence, word/day dedup and real metadata hooks passed\n")
     }
 
-    private fun nodes(): List<SemanticsNode> {
-        val found=ArrayList<SemanticsNode>()
+    private data class Node(val labels: List<String>, val bounds: Rect, val clickable: Boolean)
+    private data class BadgeUi(
+        val stack: List<String>, val window: String, val earned: Boolean, val unread: Boolean,
+        val splash: Boolean, val home: Boolean, val achievements: Boolean,
+        val marker: Boolean, val title: Rect?, val click: Rect?, val detail: Rect?,
+    ) {
+        val inGrid get() = stack.lastOrNull() == Screen.Achievements.key && achievements &&
+            !splash && !home && detail == null && click != null
+    }
+
+    /** 节点随页面过渡失效。导航、档案、语义和窗口坐标在主线程一次性取值。 */
+    private fun badgeUi(): BadgeUi {
+        lateinit var snapshot: BadgeUi
         test.runOnMainSync {
-            fun add(n: SemanticsNode) { found+=n;n.children.forEach(::add) }
+            val decor = activity.window.decorView
+            val found = ArrayList<Node>()
+            fun add(n: SemanticsNode, origin: Offset) {
+                val box = n.boundsInRoot.translate(origin)
+                if (box.width > 0 && box.height > 0) {
+                    val config = n.config
+                    val labels = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                        config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    found += Node(labels, box, config.getOrNull(SemanticsActions.OnClick) != null &&
+                        config.getOrNull(SemanticsProperties.Disabled) == null)
+                }
+                n.children.forEach { add(it, origin) }
+            }
             fun visit(v: View) {
                 val getter=v.javaClass.methods.firstOrNull { it.name=="getSemanticsOwner" && it.parameterCount==0 }
-                if(getter!=null) add((getter.invoke(v) as SemanticsOwner).rootSemanticsNode)
-                else if(v is ViewGroup) for(i in 0 until v.childCount) visit(v.getChildAt(i))
+                if (getter != null) {
+                    val location = IntArray(2)
+                    v.getLocationInWindow(location)
+                    add((getter.invoke(v) as SemanticsOwner).rootSemanticsNode,
+                        Offset(location[0].toFloat(), location[1].toFloat()))
+                } else if (v is ViewGroup) for (i in 0 until v.childCount) visit(v.getChildAt(i))
             }
-            visit(activity.window.decorView)
+            visit(decor)
+            fun has(label: String) = found.any { label in it.labels }
+            val title = found.lastOrNull { "初次翻开" in it.labels }?.bounds
+            val click = title?.let { box ->
+                found.filter { it.clickable && it.bounds.contains(box.center) }
+                    .minByOrNull { it.bounds.width * it.bounds.height }?.bounds
+                    ?.takeIf { it.center.x in 0f..decor.width.toFloat() && it.center.y in 0f..decor.height.toFloat() }
+            }
+            val description = checkNotNull(Achievements.byId("first_read")).desc
+            val profile = Profiles.value
+            snapshot = BadgeUi(
+                stack = Nav.stack.map { it.key },
+                window = "${decor.width}x${decor.height}, focus=${decor.hasWindowFocus()}, nodes=${found.size}",
+                earned = "first_read" in profile.achievements, unread = "first_read" in profile.unreadAchievements,
+                splash = has("空叶阅读启动动画，轻触跳过"), home = has("导入书籍") || has("继续阅读"),
+                achievements = has("成就"), marker = has("未查看的新成就：初次翻开"),
+                title = title, click = click, detail = found.firstOrNull { description in it.labels }?.bounds,
+            )
         }
-        return found.filter { it.boundsInRoot.width>0 && it.boundsInRoot.height>0 }
+        return snapshot
     }
-    private fun labels(n: SemanticsNode)=n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }+n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+
+    private fun awaitUi(stage: String, ready: (BadgeUi) -> Boolean): BadgeUi {
+        val start = SystemClock.uptimeMillis()
+        var previous: BadgeUi? = null
+        do {
+            val current = badgeUi()
+            // 等过渡结束，连续两次就绪且点击区域不再移动后才发送真实触摸。
+            if (current == previous && ready(current)) {
+                log.append("$stage ready after ${SystemClock.uptimeMillis() - start}ms: $current\n")
+                return current
+            }
+            previous = current
+            SystemClock.sleep(60)
+        } while (SystemClock.uptimeMillis() - start < 10_000)
+        val message = "Timeout waiting for $stage: $previous"
+        log.append("$message\n")
+        runCatching { screenshot("timeout-$stage") }.onFailure { log.append("Capture failed: $it\n") }
+        error(message)
+    }
+
     private fun screenshot(name: String) {
-        val image=Bitmap.createBitmap(activity.window.decorView.width,activity.window.decorView.height,Bitmap.Config.ARGB_8888)
-        val done=CountDownLatch(1);var result=-1
-        test.runOnMainSync { PixelCopy.request(activity.window,image,{result=it;done.countDown()},Handler(Looper.getMainLooper())) }
-        check(done.await(4,TimeUnit.SECONDS) && result==PixelCopy.SUCCESS)
-        File(output,"$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG,100,it) };image.recycle()
+        val image = test.captureWindow(activity)
+        try {
+            File(output,"$name.png").outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG,100,it)) }
+        } finally { image.recycle() }
     }
     private fun screens() {
         test.runOnMainSync {
@@ -205,22 +264,20 @@ internal class AchievementChecks(private val test: Instrumentation) {
         }
         activity=test.startActivitySync(Intent(test.targetContext,MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK) }) as MainActivity
         test.runOnMainSync { activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-        SystemClock.sleep(3500)
-        test.runOnMainSync { Nav.push(Screen.Achievements) };SystemClock.sleep(900)
-        check(nodes().any { "未查看的新成就：初次翻开" in labels(it) })
+        awaitUi("home") { it.stack.lastOrNull() == Screen.Home.key && it.home && !it.splash }
+        test.runOnMainSync { Nav.push(Screen.Achievements) }
+        val before = awaitUi("new-before-view") { it.inGrid && it.earned && it.unread && it.marker }
         screenshot("new-before-view")
-        val all=nodes();val target=all.last { "初次翻开" in labels(it) }.boundsInRoot.center
-        val click=all.filter { it.config.getOrNull(SemanticsActions.OnClick)!=null && it.boundsInRoot.contains(target) }.minBy { it.boundsInRoot.width*it.boundsInRoot.height }.boundsInRoot.center
+        val click = checkNotNull(before.click).center
         val down=SystemClock.uptimeMillis()
         for(action in listOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)) {
             val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,click.x,click.y,0)
             event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN
             test.runOnMainSync { activity.dispatchTouchEvent(event) };event.recycle();SystemClock.sleep(40)
         }
-        SystemClock.sleep(600)
-        check("first_read" !in Profiles.value.unreadAchievements)
-        test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() };SystemClock.sleep(500)
-        check(nodes().none { "未查看的新成就：初次翻开" in labels(it) })
+        awaitUi("badge-detail") { it.detail != null && it.earned && !it.unread }
+        test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+        awaitUi("new-after-view") { it.inGrid && it.earned && !it.unread && !it.marker }
         screenshot("new-after-view")
         log.append("Real Compose NEW corner marker and detail-click consumption passed\n")
     }

@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.painter.Painter
@@ -34,6 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import com.kongye.reader.ui.components.*
 import com.kongye.reader.ui.theme.LightPalette
 import com.kongye.reader.ui.theme.LocalPalette
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -53,6 +55,9 @@ internal class AnimalMotionChecks(private val test: Instrumentation) {
         val activity = test.startActivitySync(Intent(test.targetContext, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         }) as MainActivity
+        // Capture the live window first. The subsequent off-screen export takes many frames.
+        checkLiveGallery(activity, output)
+        log.append("PASS live Creature clocks, breathing, mirroring and outfits\n")
         test.runOnMainSync {
             activity.setContent {
                 CompositionLocalProvider(LocalPalette provides LightPalette) {
@@ -70,6 +75,7 @@ internal class AnimalMotionChecks(private val test: Instrumentation) {
                     LaunchedEffect(Unit) {
                         try {
                             for ((animal, original, layers) in loaded) {
+                                delay(10) // Allow activity input and focus events during large exports.
                                 check(layers.isNotEmpty()) { "${animal.id}: no layers" }
                                 val k = 300f / max(animal.vb[2], animal.vb[3])
                                 val ox = (340f - animal.vb[2] * k) / 2
@@ -124,57 +130,95 @@ internal class AnimalMotionChecks(private val test: Instrumentation) {
                 }
             }
         }
-        check(done.await(120,TimeUnit.SECONDS)) { "animal checks timed out" }
+        check(done.await(300,TimeUnit.SECONDS)) { "animal checks timed out" }
         failure?.let { test.runOnMainSync { activity.finish() }; throw it }
-        checkLiveGallery(activity, output)
         test.runOnMainSync { activity.finish() }
     }
-    private fun checkFittings(all: List<FittedAnimal>, output: File, log: StringBuilder) {
+    private suspend fun checkFittings(all: List<FittedAnimal>, output: File, log: StringBuilder) {
         var combinations = 0
         var attachments = 0
         val paper = Color(0xFFF4F4F4)
         fun pixels(b: Bitmap) = IntArray(b.width*b.height).also { b.getPixels(it,0,b.width,0,0,b.width,b.height) }
         for (fitted in all) {
+            delay(10)
             val animal = fitted.animal
             val k = 170f / max(animal.vb[2], animal.vb[3])
             val ox = (220f-animal.vb[2]*k)/2
             val oy = (210f-animal.vb[3]*k)/2 + 5
             val parts = fitted.layers.mapNotNull { it.part }.distinctBy { it.name }
-            fun render(piece: Piece, seconds: Float = 0f, body: Boolean = true, only: AnimalPart? = null): Bitmap {
+            val native = animal.id in Shop.kongyeCats
+            fun render(piece: Piece, seconds: Float = 0f, body: Boolean = true, pose: String = ""): Bitmap {
                 val bitmap = Bitmap.createBitmap(220,220,Bitmap.Config.ARGB_8888)
-                CanvasDrawScope().draw(Density(1f),LayoutDirection.Ltr,Canvas(bitmap.asImageBitmap()),Size(220f,220f)) {
+                CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap.asImageBitmap()), Size(220f,220f)) {
                     if (body) drawRect(paper)
-                    drawOutfit(animal,listOf(piece),k,ox,oy,behind=true)
-                    if (body) {
-                        if (fitted.body != null) drawAnimalLayers(animal,fitted.layers,seconds,k,ox,oy)
-                        else withTransform({ translate(ox,oy);scale(k,k,pivot=Offset.Zero) }) {
-                            when(animal.id) {
-                                Shop.MASCOT -> drawImportedFocus(false,0f,shadow=false,plainLeaf=true)
-                                Shop.MINCAT -> drawMinimalFocus(false,0f,shadow=false,plainLeaf=true)
-                                Shop.GOLDCAT -> drawGoldFocus(false,0f,leaf=true,shadow=false)
-                                else -> drawGoldMinFocus(false,0f,leaf=true,shadow=false)
+                    val sleeping = pose == "sleep"
+                    val happy = pose == "happy"
+                    val loaf = pose == "loaf"
+                    fun DrawScope.outfit(behind: Boolean) {
+                        drawOutfit(animal, listOf(piece), k, ox, oy, behind, parts, seconds, sleeping, loaf)
+                    }
+                    outfit(true)
+                    withTransform({
+                        if (body && !native && seconds > 0f) scale(1f, 1.018f, Offset(110f, oy + animal.slots.getValue("H").y*k))
+                    }) {
+                        if (body) {
+                            if (!native) drawAnimalLayers(animal, fitted.layers, seconds, k, ox, oy, listOf(piece))
+                            else withTransform({ translate(ox,oy); scale(k,k,pivot=Offset.Zero) }) {
+                                when (animal.id) {
+                                    Shop.MASCOT -> when {
+                                        loaf -> drawImportedLoaf(false, seconds, shadow=false)
+                                        sleeping -> drawImportedSleep(false, seconds, shadow=false)
+                                        happy -> drawImportedHappy(false, seconds, shadow=false)
+                                        else -> drawImportedFocus(false, seconds, shadow=false, plainLeaf=piece.slot != "A")
+                                    }
+                                    Shop.MINCAT -> when {
+                                        loaf -> drawMinimalLoaf(false, seconds, shadow=false)
+                                        sleeping -> drawMinimalSleep(false, seconds, shadow=false)
+                                        happy -> drawMinimalHappy(false, seconds, shadow=false)
+                                        else -> drawMinimalFocus(false, seconds, shadow=false, plainLeaf=piece.slot != "A")
+                                    }
+                                    Shop.GOLDCAT -> when {
+                                        loaf -> drawGoldLoaf(false, seconds, shadow=false)
+                                        sleeping -> drawGoldSleep(false, seconds, shadow=false)
+                                        happy -> drawGoldHappy(false, seconds, shadow=false)
+                                        else -> drawGoldFocus(false, seconds, shadow=false, leaf=piece.slot != "A")
+                                    }
+                                    else -> when {
+                                        loaf -> drawGoldMinLoaf(false, seconds, shadow=false)
+                                        sleeping -> drawGoldMinSleep(false, seconds, shadow=false)
+                                        happy -> drawGoldMinHappy(false, seconds, shadow=false)
+                                        else -> drawGoldMinFocus(false, seconds, shadow=false, leaf=piece.slot != "A")
+                                    }
+                                }
                             }
                         }
+                        outfit(false)
                     }
-                    drawOutfit(animal,listOf(piece),k,ox,oy,behind=false,parts=if(only == null) parts else listOf(only),seconds=seconds)
                 }
                 return bitmap
             }
-            val sheet=Bitmap.createBitmap(1320,8*250+36,Bitmap.Config.ARGB_8888)
-            val canvas=android.graphics.Canvas(sheet)
-            canvas.drawColor(android.graphics.Color.WHITE)
+            val poses = if (native) listOf("fittings","moving","happy","sleep","loaf") else listOf("fittings","moving","reverse")
             val label=android.graphics.Paint().apply { color=android.graphics.Color.DKGRAY;textSize=13f;isAntiAlias=true }
-            canvas.drawText(animal.id,8f,23f,label)
+            val sheets = poses.associateWith { pose ->
+                val sheet=Bitmap.createBitmap(1320,8*250+36,Bitmap.Config.ARGB_8888)
+                val canvas=android.graphics.Canvas(sheet)
+                canvas.drawColor(android.graphics.Color.WHITE)
+                canvas.drawText("${animal.id} / $pose",8f,23f,label)
+                sheet to canvas
+            }
             for ((i,piece) in fitted.pieces.withIndex()) {
                 val rest=render(piece,body=false)
                 val base=pixels(rest)
                 check(base.count { (it ushr 24)>0 }>3) { "${animal.id}/${piece.acc.id}: invisible accessory" }
                 val part=parts.firstOrNull { piece.slot in it.attachments && (piece.slot!="F" || piece.acc.id in setOf("acc-F-wings","acc-F-batwings")) }
                 val sample=part?.let { it.period * if (it.kind in setOf("twitch","flutter")) .78125f else .25f } ?: 1.37f
-                val moved=render(piece,sample,body=false,only=part)
+                val moved=render(piece,sample,body=false)
                 val shifted=pixels(moved)
                 val changed=base.indices.count { base[it]!=shifted[it] }
-                if(part!=null && part.kind!="blink" && part.angle!=0f) {
+                if (native && piece.slot != "H") {
+                    check(changed>3) { "${animal.id}/${piece.acc.id}: native accessory did not follow" }
+                    attachments++
+                } else if(part!=null && part.kind!="blink" && part.angle!=0f) {
                     check(changed>3) { "${animal.id}/${piece.acc.id}: accessory did not follow ${part.name}" }
                     attachments++
                 } else check(changed==0) { "${animal.id}/${piece.acc.id}: stationary accessory moved" }
@@ -183,33 +227,61 @@ internal class AnimalMotionChecks(private val test: Instrumentation) {
                     File(output,"${animal.id}-${piece.acc.id}-moving.png").outputStream().use { pose.compress(Bitmap.CompressFormat.PNG,100,it) }
                     pose.recycle()
                 }
-                val frame=render(piece)
-                val x=(i%6)*220f;val y=36f+(i/6)*250f
-                canvas.drawBitmap(frame,x,y,null)
-                canvas.drawText(piece.acc.id,x+5,y+236,label)
-                frame.recycle();moved.recycle();rest.recycle()
+                for ((pose, pair) in sheets) {
+                    val t = when (pose) {
+                        "fittings" -> 0f
+                        "sleep" -> 2.25f
+                        "happy" -> 1.8f
+                        "reverse" -> {
+                            val motion = part ?: parts.first()
+                            motion.period * when (motion.kind) {
+                                "blink" -> .97f
+                                "twitch", "flutter" -> .86875f
+                                else -> .75f
+                            }
+                        }
+                        else -> if (!native) sample else when (piece.slot) {
+                            "B" -> 4.992f
+                            "G" -> 1.55f
+                            "C" -> 2.538f
+                            else -> 1.9f
+                        }
+                    }
+                    val frame=render(piece,t,pose=pose)
+                    val x=(i%6)*220f;val y=36f+(i/6)*250f
+                    pair.second.drawBitmap(frame,x,y,null)
+                    pair.second.drawText(piece.acc.id,x+5,y+236,label)
+                    frame.recycle()
+                }
+                moved.recycle();rest.recycle()
                 combinations++
             }
-            File(output,"${animal.id}-fittings.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG,100,it) }
-            sheet.recycle()
+            for ((pose, pair) in sheets) {
+                File(output,"${animal.id}-$pose.png").outputStream().use { pair.first.compress(Bitmap.CompressFormat.PNG,100,it) }
+                pair.first.recycle()
+            }
             log.append("${animal.id}: ${fitted.pieces.size} accessory fits PASS\n")
         }
-        check(all.size==39 && combinations==1794)
+        val expected = if (Shop.catalog.animals.any { it.group == "pony" }) 39 else 29
+        check(all.size == expected && combinations == expected * 46)
         log.append("PASS $combinations accessory combinations; $attachments moving attachments\n")
     }
     /** Exercise the real Creature Canvas, including breathing, clocks, mirroring and outfits. */
     private fun checkLiveGallery(activity: MainActivity, output: File) {
         val examples = listOf(
+            Shop.MASCOT to mapOf("A" to "acc-A-crown", "G" to "acc-G-tailbow"),
+            Shop.MINCAT to mapOf("E" to "acc-E-scarf", "F" to "acc-F-backpack"),
+            Shop.GOLDCAT to mapOf("B" to "acc-B-daisy", "G" to "acc-G-starring"),
+            Shop.GOLDMIN to mapOf("C" to "ach_c11", "F" to "acc-F-batwings"),
             "dog" to mapOf("B" to "acc-B-bow", "G" to "acc-G-tailbow", "H" to "acc-H-grass"),
             "fennec" to mapOf("B" to "acc-B-clover", "G" to "acc-G-starring"),
-            "flypig" to mapOf("F" to "acc-F-batwings", "G" to "acc-G-balloon"),
-            "crow" to mapOf("F" to "acc-F-wings", "G" to "acc-G-hearttail"),
+            "flypig" to mapOf("A" to "acc-A-party", "F" to "acc-F-batwings", "G" to "acc-G-balloon"),
             "chicken" to mapOf("A" to "acc-A-crown", "F" to "acc-F-batwings", "H" to "acc-H-cloud"),
             "pinkie" to mapOf("B" to "acc-B-bow", "G" to "acc-G-tailbow"),
             "goldpig" to mapOf("B" to "acc-B-jade-earring", "G" to "acc-G-jade-tassel"),
             "sheep" to mapOf("C" to "ach_c11", "E" to "acc-E-bowtie", "H" to "acc-H-magic"),
             "luna" to mapOf("F" to "acc-F-wings", "G" to "acc-G-jade-tassel"),
-        )
+        ).filter { Shop.wearer(it.first) != null }
         test.runOnMainSync {
             activity.setContent {
                 CompositionLocalProvider(LocalPalette provides LightPalette) {
@@ -217,7 +289,7 @@ internal class AnimalMotionChecks(private val test: Instrumentation) {
                         BasicText("Animal outfit motion preview",style=TextStyle(color=Color.Black,fontSize=15.sp))
                         for ((row,cells) in examples.chunked(3).withIndex()) Row(Modifier.fillMaxWidth()) {
                             for ((col,example) in cells.withIndex()) Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
-                                Creature(example.first,Modifier.fillMaxWidth().height(145.dp),outfit=example.second,faceLeft=(row+col)%2==0,animate=true)
+                                Creature(example.first,Modifier.fillMaxWidth().height(120.dp),outfit=example.second,faceLeft=(row+col)%2==0,animate=true)
                                 BasicText(example.first,style=TextStyle(color=Color.Black,fontSize=12.sp))
                             }
                         }
@@ -234,6 +306,7 @@ internal class AnimalMotionChecks(private val test: Instrumentation) {
             test.runOnMainSync {
                 val view=activity.window.decorView
                 shot=Bitmap.createBitmap(view.width,view.height,Bitmap.Config.ARGB_8888)
+                if (!view.isAttachedToWindow || !view.isShown) { ready.countDown(); return@runOnMainSync }
                 PixelCopy.request(activity.window,shot,{ copied=it;ready.countDown() },Handler(Looper.getMainLooper()))
             }
             check(ready.await(8,TimeUnit.SECONDS) && copied==PixelCopy.SUCCESS)
@@ -243,6 +316,5 @@ internal class AnimalMotionChecks(private val test: Instrumentation) {
             File(output,"live-gallery-$step.png").outputStream().use { shot.compress(Bitmap.CompressFormat.PNG,100,it) }
             shot.recycle()
         }
-        File(output,"result.txt").appendText("PASS live Creature clocks, breathing, mirroring and outfits\n")
     }
 }

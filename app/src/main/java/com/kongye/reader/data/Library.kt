@@ -4,17 +4,35 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
+import java.io.InputStreamReader
+import java.io.IOException
+import java.nio.charset.CharacterCodingException
+import java.nio.file.Files
 
 object Library {
     private val _books = MutableStateFlow<List<Book>>(emptyList())
     val books: StateFlow<List<Book>> = _books
 
-    private val saver = Debounced(500) { Store.write(FILE, ListSerializer(Book.serializer()), _books.value) }
+    @Volatile
+    internal var indexUnreadable = false
+        private set
+
+    private val saver = Debounced(500) {
+        // 载入失败的空列表只是临时视图，不能回写或拿去覆盖云端的正常备份。
+        if (!indexUnreadable) Store.write(FILE, ListSerializer(Book.serializer()), _books.value)
+    }
 
     fun load() {
-        _books.value = Store.read(FILE, ListSerializer(Book.serializer())) ?: emptyList()
+        val root = Store.root
+        val saved = Store.read(FILE, ListSerializer(Book.serializer()))
+        indexUnreadable = (saved == null && !Files.notExists(File(root, FILE).toPath())) ||
+            (saved.isNullOrEmpty() && File(root, "books").listFiles()?.any {
+                it.isDirectory && (File(it, "content.txt").isFile || File(it, "content.txt.previous").isFile)
+            } == true)
+        _books.value = saved ?: emptyList()
         if (_books.value.any { !it.metaScanned }) Store.io.launch { scanOldMeta() }
     }
 
@@ -56,10 +74,14 @@ object Library {
     fun remove(id: String) {
         _books.update { list -> list.filterNot { it.id == id } }
         saver.flush()
-        Store.io.launch { dir(id).deleteRecursively() }
+        Store.io.launch {
+            // 恢复可能在删除任务调度前重新放回同一本书。
+            synchronized(Library) { if (get(id) == null) dir(id).deleteRecursively() }
+        }
     }
 
     fun flush() = saver.flush()
+    internal fun flushNow() = saver.flushNow()
 
     /** 书架长按里改书名、作者、简介、标签 */
     fun updateInfo(id: String, title: String, author: String, intro: String, tags: List<String>) {
@@ -80,12 +102,50 @@ object Library {
             (before.tags!=after.tags && after.tags.isNotEmpty()))) AchievementTracking.editedBook(id)
     }
 
+    @Synchronized
     fun loadContent(id: String): BookContent? = runCatching {
-        val d = dir(id)
-        val text = File(d, "content.txt").readText()
-        val toc = Store.json.decodeFromString(ListSerializer(Chapter.serializer()), File(d, "toc.json").readText())
-        if (toc.isEmpty()) null else BookContent(text, toc)
+        val content = readContent(dir(id)) ?: return null
+        if (content.text.isEmpty() && (get(id)?.chars ?: 0L) > 0) return null
+        content
     }.getOrNull()
+
+    /** 只在明确缺文件、编码或目录损坏时恢复。权限、I/O、内存错误交还导入流程处理。 */
+    @Synchronized
+    internal fun needsRepair(book: Book): Boolean {
+        val d = dir(book.id)
+        recoverWrite(d)
+        if (Files.notExists(File(d, "content.txt").toPath()) || Files.notExists(File(d, "toc.json").toPath())) return true
+        return try {
+            val content = readContent(d) ?: return true
+            content.text.isEmpty() && book.chars > 0
+        } catch (_: SerializationException) {
+            true
+        } catch (_: CharacterCodingException) {
+            true
+        }
+    }
+
+    /** 阅读、恢复和重复导入使用相同的校验，避免损坏的目录在分页时越界。 */
+    internal fun readContent(d: File): BookContent? {
+        recoverWrite(d)
+        fun read(name: String) = InputStreamReader(File(d, name).inputStream(), Charsets.UTF_8.newDecoder()).use { it.readText() }
+        val text = read("content.txt")
+        val raw = Store.json.decodeFromString(ListSerializer(Chapter.serializer()), read("toc.json"))
+        val toc = checkedChapters(text.length, raw, text::getOrNull) ?: return null
+        return BookContent(text, toc)
+    }
+
+    fun checkedChapters(length: Int, raw: List<Chapter>, charAt: (Int) -> Char?): List<Chapter>? {
+        val toc = TxtParser.recoverSections(length, raw, charAt)
+        if (toc.firstOrNull()?.start != 0 || toc.lastOrNull()?.end != length) return null
+        var previousEnd = 0
+        for (c in toc) {
+            if (c.start < previousEnd || c.end !in c.start..length) return null
+            if (c.start != previousEnd && (c.start != previousEnd + 1 || charAt(previousEnd) != '\n')) return null
+            previousEnd = c.end
+        }
+        return toc
+    }
 
     /** 正文按导入时的规矩整理：去掉每行首尾空白和空行，段落之间一个换行 */
     private fun tidy(s: String) = s.replace("\r\n", "\n").replace('\r', '\n').split('\n')
@@ -93,19 +153,53 @@ object Library {
         .filter { it.isNotEmpty() }
         .joinToString("\n")
 
-    private fun write(id: String, text: String, toc: List<Chapter>) {
-        val d = dir(id)
-        fun save(name: String, s: String) {
-            val f = File(d, name)
-            val tmp = File(d, "$name.tmp")
-            tmp.writeText(s)
-            if (!tmp.renameTo(f)) {
-                f.delete()
-                tmp.renameTo(f)
+    private fun File.replace(target: File) {
+        if (!renameTo(target)) throw IOException("无法替换 " + target.name)
+    }
+
+    // 修复时暂存到私有数据目录。即使应用在两次改名之间退出，旧正文也不会随缓存被清理。
+    internal fun repairCopy(root: File, id: String) = File(root, ".book-repair/$id")
+
+    internal fun resumeRepair(root: File) {
+        val pending = File(root, ".book-repair")
+        for (old in pending.listFiles().orEmpty()) {
+            if (!old.isDirectory) continue
+            val installed = File(root, "books/${old.name}")
+            if (installed.isDirectory) old.deleteRecursively()
+            else {
+                installed.parentFile?.mkdirs()
+                old.replace(installed)
             }
         }
-        save("content.txt", text)
-        save("toc.json", Store.json.encodeToString(ListSerializer(Chapter.serializer()), toc))
+    }
+
+    /** 目录最后原子替换。若中途退出，目录临时文件仍在，正文也应回退。 */
+    internal fun recoverWrite(d: File) {
+        val old = File(d, "content.txt.previous")
+        if (!old.isFile) return
+        if (File(d, "toc.json.pending").isFile) old.replace(File(d, "content.txt"))
+        else if (!old.delete()) throw IOException("无法清理上次保存的正文")
+    }
+
+    @Synchronized
+    private fun write(id: String, text: String, toc: List<Chapter>) {
+        val d = dir(id)
+        recoverWrite(d)
+        val current = File(d, "content.txt")
+        val old = File(d, "content.txt.previous")
+        val newText = File(d, "content.txt.pending")
+        val newToc = File(d, "toc.json.pending")
+        newText.writeText(text)
+        newToc.writeText(Store.json.encodeToString(ListSerializer(Chapter.serializer()), toc))
+        current.replace(old)
+        try {
+            newText.replace(current)
+            newToc.replace(File(d, "toc.json"))
+        } catch (e: IOException) {
+            old.replace(current)
+            throw e
+        }
+        old.delete()
     }
 
     /**

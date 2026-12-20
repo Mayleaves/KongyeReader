@@ -81,7 +81,8 @@ class AchieveGroup(val id: String, val name: String, val subtitle: String)
 class AchieveCtx(val sessions: List<Session>, val books: List<Book>, val profile: Profile) {
     val totalMillis by lazy { sessions.sumOf { it.millis } }
     val totalMinutes by lazy { totalMillis / 60_000 }
-    val dayMillis by lazy { Stats.byDay(sessions) }
+    private val calendar by lazy { ReadingCalendar(sessions) }
+    val dayMillis by lazy { calendar.days }
     private fun streak(days: Collection<LocalDate>): Int {
         var best = 0
         var run = 0
@@ -102,24 +103,23 @@ class AchieveCtx(val sessions: List<Session>, val books: List<Book>, val profile
     fun count(key: String) = (profile.counters[key] ?: 0).toLong()
     val adoptable by lazy { Shop.catalog.animals.filter { it.price > 0 && it.id != Shop.TREASURE } }
     val ownedAnimals by lazy { adoptable.count { it.id in profile.owned }.toLong() }  // 彩蛋送的不算
-    val ownedBgs by lazy { Shop.catalog.backgrounds.count { it.lock == null && profile.has(it.id) }.toLong() }
+    val ownedBgs by lazy {
+        Shop.catalog.backgrounds.count { it.lock == null && (it.price == 0 || it.id in profile.owned) }.toLong()
+    }
     val ownedAcc by lazy { Shop.catalog.accessories.count { it.id in profile.owned }.toLong() }
     val finished by lazy { books.count { it.finished }.toLong() }
     private fun hourOf(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).hour
-    /** 深夜：23 点到凌晨 4 点开始读 */
-    private fun lateNight(s: Session) = hourOf(s.start).let { it >= 23 || it < 4 }
-    /** 夜间：晚上 8 点到凌晨 4 点 */
-    private fun night(s: Session) = hourOf(s.start).let { it >= 20 || it < 4 }
-    /** 清晨：4 点到 7 点 */
-    private fun morning(s: Session) = hourOf(s.start) in 4..6
-    /** 晚间：晚上 6 点以后 */
-    private fun evening(s: Session) = hourOf(s.start).let { it >= 18 || it < 4 }
-    val lateNights by lazy { sessions.count { lateNight(it) }.toLong() }
-    val nightMinutes by lazy { sessions.filter { night(it) }.sumOf { it.millis } / 60_000 }
-    val lateFinished by lazy { sessions.count { it.finished && lateNight(it) }.toLong() }
-    val mornings by lazy { sessions.count { morning(it) }.toLong() }
-    val eveningStreak by lazy { streak(sessions.filter { evening(it) }.map { Stats.date(it.start) }.toSet()).toLong() }
-    val focusCount by lazy { sessions.count { Stats.isCat(it) }.toLong() }
+    val lateNights get() = calendar.lateNights
+    val nightMinutes get() = calendar.nightMillis / 60_000
+    val lateFinished by lazy {
+        sessions.mapNotNull { s ->
+            val at = s.completionTime ?: return@mapNotNull null
+            s.bookId.takeIf { hourOf(at) !in 4..22 }
+        }.distinct().size.toLong()
+    }
+    val mornings get() = calendar.mornings
+    val eveningStreak by lazy { streak(calendar.evenings).toLong() }
+    val focusCount by lazy { sessions.count { it.millis >= 3 * 60_000 }.toLong() }
     /** 已经点亮的成就数（只算现在这套） */
     val lit: Long by lazy { Achievements.all.count { it.id in profile.achievements }.toLong() }
     val additions by lazy { AddedAchievementContext(this) }
@@ -138,7 +138,7 @@ object Achievements {
     )
 
     val all: List<Achievement> = listOf(
-        Achievement("first_read", "reading", "初次翻开", "读完第一次（至少一分钟）", 30, "铜", "book-open", "里程碑") { Pair(it.sessions.size.toLong(), 1) },
+        Achievement("first_read", "reading", "初次翻开", "读完第一次（至少一分钟）", 30, "铜", "book-open", "里程碑") { flag(it.sessions.any { s -> s.millis >= 60_000 }) },
         Achievement("read_1h", "reading", "一小时", "累计阅读 1 小时", 50, "铜", "clock-1h", "时长") { it.hours(1) },
         Achievement("read_10h", "reading", "十小时", "累计阅读 10 小时", 120, "银", "clock-10h", "时长") { it.hours(10) },
         Achievement("read_50h", "reading", "半百", "累计阅读 50 小时", 300, "银", "hourglass-50", "时长") { it.hours(50) },
@@ -327,6 +327,7 @@ object Profiles {
     }
 
     fun flush() = saver.flush()
+    internal fun flushNow() = saver.flushNow()
 
     fun markAchievementViewed(id: String) {
         if(id !in value.achievements || id !in value.unreadAchievements) return

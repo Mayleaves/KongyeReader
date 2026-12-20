@@ -256,7 +256,7 @@ private fun ImportFailure() {
             Spacer(Modifier.weight(1f))
             InkButton("返回", Modifier.padding(horizontal = 48.dp).size(width = 280.dp, height = 60.dp)) { Importer.failure = null }
             Spacer(Modifier.height(12.dp))
-            GhostButton("重新选择", Ico.REFRESH) {
+            GhostButton("重新选择", ico = Ico.REFRESH) {
                 Importer.failure = null
                 Nav.pickFiles()
             }

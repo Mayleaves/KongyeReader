@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -146,9 +147,21 @@ fun Modifier.blockTouches(): Modifier = composed {
 @Composable
 fun T(
     text: String,
-    size: TextUnit = 15.sp,
-    color: Color = K.c.ink,
-    weight: FontWeight = FontWeight.Normal,
+    size: TextUnit,
+    color: Color,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    align: TextAlign = TextAlign.Unspecified,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+    spacing: TextUnit = TextUnit.Unspecified,
+) = T(text, size, color, FontWeight.Normal, modifier, maxLines, align, lineHeight, spacing)
+
+@Composable
+fun T(
+    text: String,
+    size: TextUnit,
+    color: Color,
+    weight: FontWeight,
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     align: TextAlign = TextAlign.Unspecified,
@@ -167,9 +180,19 @@ fun T(
 @Composable
 fun T(
     text: AnnotatedString,
-    size: TextUnit = 15.sp,
-    color: Color = K.c.ink,
-    weight: FontWeight = FontWeight.Normal,
+    size: TextUnit,
+    color: Color,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    align: TextAlign = TextAlign.Unspecified,
+) = T(text, size, color, FontWeight.Normal, modifier, maxLines, align)
+
+@Composable
+fun T(
+    text: AnnotatedString,
+    size: TextUnit,
+    color: Color,
+    weight: FontWeight,
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     align: TextAlign = TextAlign.Unspecified,
@@ -230,7 +253,7 @@ fun InkButton(
 
 /** 次要操作：灰色图标 + 文字，比如“↻ 重新开始” */
 @Composable
-fun GhostButton(text: String, ico: Ico? = null, modifier: Modifier = Modifier, color: Color = K.c.text2, onClick: () -> Unit) {
+fun GhostButton(text: String, modifier: Modifier = Modifier, ico: Ico? = null, color: Color = K.c.text2, onClick: () -> Unit) {
     Row(
         modifier
             .press(onClick = onClick)
@@ -292,7 +315,7 @@ fun Segmented(options: List<String>, selected: Int, modifier: Modifier = Modifie
         val x by animateDpAsState(w * selected, tween(220), label = "seg")
         Box(
             Modifier
-                .offset(x = x)
+                .offset { IntOffset(x.roundToPx(), 0) }
                 .width(w)
                 .fillMaxHeight()
                 .background(c.seg, SmoothShape(11.dp)),
@@ -391,7 +414,7 @@ fun InkSwitch(checked: Boolean, modifier: Modifier = Modifier, onChange: (Boolea
     ) {
         Box(
             Modifier
-                .offset(x = 20.dp * t)
+                .offset { IntOffset((20.dp * t).roundToPx(), 0) }
                 .size(22.dp)
                 .background(if (c.dark) lerp(c.text2, c.onInk, t) else Color.White, CircleShape),
         )

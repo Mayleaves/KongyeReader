@@ -74,6 +74,7 @@ fun DashboardCat(
     val minCat = if (goldMin) Shop.animal(Shop.GOLDMIN) else if (minimal) Shop.animal(Shop.MINCAT) else if (gold) Shop.animal(Shop.GOLDCAT) else Shop.wearer(Shop.MASCOT)
     val pieces = if (minCat != null) outfitPieces(minCat) else emptyList()
     val showGround = pieces.none { it.slot == "H" }
+    val showLeaf = leaf && pieces.none { it.slot == "A" }
     val time = assetTime()
     var happy by remember { mutableStateOf(false) }
     LaunchedEffect(petSignal) {
@@ -90,19 +91,19 @@ fun DashboardCat(
         if (minimal || goldMin) {
             val (k, ox, oy) = minimalFrame()
             if (showGround) withTransform({ translate(ox, oy); scale(k, k, pivot = Offset.Zero) }) { drawCatGroundShadow(if (goldMin) Shop.GOLDMIN else Shop.MINCAT, dark, sleeping) }
-            if (minCat != null) drawOutfit(minCat, pieces, k, ox, oy, behind = true)
+            if (minCat != null) drawOutfit(minCat, pieces, k, ox, oy, behind = true, seconds = time, sleeping = sleeping)
             withTransform({ translate(ox, oy); scale(k, k, pivot = Offset.Zero) }) {
                 if (goldMin) when {
-                    sleeping -> drawGoldMinSleep(dark, time, leaf, shadow = false)
-                    happy -> drawGoldMinHappy(dark, time, leaf, shadow = false)
-                    else -> drawGoldMinFocus(dark, time, leaf, gaze, shadow = false)
+                    sleeping -> drawGoldMinSleep(dark, time, showLeaf, shadow = false)
+                    happy -> drawGoldMinHappy(dark, time, showLeaf, shadow = false)
+                    else -> drawGoldMinFocus(dark, time, showLeaf, gaze, shadow = false)
                 } else when {
-                    sleeping -> drawMinimalSleep(dark, time, leaf, shadow = false)
-                    happy -> drawMinimalHappy(dark, time, leaf, shadow = false)
-                    else -> drawMinimalFocus(dark, time, leaf, gaze, shadow = false)
+                    sleeping -> drawMinimalSleep(dark, time, showLeaf, shadow = false)
+                    happy -> drawMinimalHappy(dark, time, showLeaf, shadow = false)
+                    else -> drawMinimalFocus(dark, time, showLeaf, gaze, shadow = false)
                 }
             }
-            if (minCat != null) drawOutfit(minCat, pieces, k, ox, oy, behind = false)
+            if (minCat != null) drawOutfit(minCat, pieces, k, ox, oy, behind = false, seconds = time, sleeping = sleeping)
             return@Canvas
         }
         // Crop only the workbench's empty outer margin; keep the existing home layout.
@@ -111,33 +112,33 @@ fun DashboardCat(
             val ox = (this@Canvas.size.width - 240f * s) / 2f
             val oy = -35f * s
             if (showGround) withTransform({ translate(ox, oy); scale(s, s, pivot = Offset.Zero) }) { drawCatGroundShadow(Shop.GOLDCAT, dark, sleeping) }
-            if (minCat != null) drawOutfit(minCat, pieces, s, ox, oy, behind = true)
+            if (minCat != null) drawOutfit(minCat, pieces, s, ox, oy, behind = true, seconds = time, sleeping = sleeping)
             withTransform({ translate(ox, oy); scale(s, s, pivot = Offset.Zero) }) {
                 when {
-                    sleeping -> drawGoldSleep(dark, time, leaf, shadow = false)
-                    happy -> drawGoldHappy(dark, time, leaf, shadow = false)
-                    else -> drawGoldFocus(dark, time, leaf, gaze, shadow = false)
+                    sleeping -> drawGoldSleep(dark, time, showLeaf, shadow = false)
+                    happy -> drawGoldHappy(dark, time, showLeaf, shadow = false)
+                    else -> drawGoldFocus(dark, time, showLeaf, gaze, shadow = false)
                 }
             }
-            if (minCat != null) drawOutfit(minCat, pieces, s, ox, oy, behind = false)
+            if (minCat != null) drawOutfit(minCat, pieces, s, ox, oy, behind = false, seconds = time, sleeping = sleeping)
             return@Canvas
         }
         val ox = (this@Canvas.size.width - 240f * s) / 2f
         val oy = -35f * s
         if (showGround) withTransform({ translate(ox, oy); scale(s, s, pivot = Offset.Zero) }) { drawCatGroundShadow(Shop.MASCOT, dark, sleeping) }
-        if (minCat != null) drawOutfit(minCat, pieces, s, ox, oy, behind = true)
+        if (minCat != null) drawOutfit(minCat, pieces, s, ox, oy, behind = true, seconds = time, sleeping = sleeping)
         withTransform({
             translate(ox, oy)
             scale(s, s, pivot = Offset.Zero)
         }) {
             when {
-                sleeping -> drawImportedSleep(dark, time, leaf, shadow = false)
-                happy -> drawImportedHappy(dark, time, leaf, shadow = false)
+                sleeping -> drawImportedSleep(dark, time, showLeaf, shadow = false)
+                happy -> drawImportedHappy(dark, time, showLeaf, shadow = false)
                 // Use the latest pointer position directly; no tween trails the finger.
-                else -> drawImportedFocus(dark, time, leaf, gaze, shadow = false)
+                else -> drawImportedFocus(dark, time, showLeaf, gaze, shadow = false)
             }
         }
-        if (minCat != null) drawOutfit(minCat, pieces, s, ox, oy, behind = false)
+        if (minCat != null) drawOutfit(minCat, pieces, s, ox, oy, behind = false, seconds = time, sleeping = sleeping)
     }
 }
 
@@ -209,7 +210,8 @@ internal fun DrawScope.assetGroup(group: String, time: Float, block: DrawScope.(
     val name = group.removePrefix("m-")
     when (name) {
         "min-head" -> ty = -2.8f * wave(time, 3.6f)
-        "min-head-loaf-wrap" -> ty = -2f * wave(time, 3.8f)
+        // 原画趴姿的下巴在 y=134，躯干从 y=143 开始。呼吸到最高点时仍要搭在前肩上。
+        "min-head-loaf-wrap" -> ty = 19f - 2f * wave(time, 3.8f)
         "min-body" -> { sy += 0.018f * wave(time, 3.6f); pivot = Offset(100f, 195f) }
         "min-body-loaf" -> { sy += 0.022f * wave(time, 3.8f); pivot = Offset(120f, 189f) }
         "min-tail" -> { angle = 9f * wave(time, 3.1f); pivot = Offset(126f, 188f) }

@@ -496,7 +496,7 @@ private fun Detail(item: Achievement?, ctx: AchieveCtx, profile: Profile, style:
             T(if (secret) "藏起来的成就，找到了才知道是什么" else a.desc, 15.sp, c.text2, align = TextAlign.Center, lineHeight = 22.sp)
             Spacer(Modifier.height(12.dp))
             if (on) {
-                val d = Instant.ofEpochMilli(at!!).atZone(ZoneId.systemDefault()).toLocalDate()
+                val d = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate()
                 T("${d.year} 年 ${d.monthValue} 月 ${d.dayOfMonth} 日 点亮", 14.sp, c.ink, FontWeight.SemiBold)
             } else if (!secret) {
                 Box(Modifier.width(248.dp).height(6.dp).background(c.chip, RoundedCornerShape(3.dp))) {

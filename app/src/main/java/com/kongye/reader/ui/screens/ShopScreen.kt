@@ -52,7 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kongye.reader.R
-import androidx.compose.ui.platform.LocalContext
+import androidx.core.graphics.toColorInt
 import com.kongye.reader.data.Achievements
 import com.kongye.reader.data.Profile
 import com.kongye.reader.data.Profiles
@@ -225,7 +225,7 @@ fun ShopScreen() {
     }
 }
 
-private fun parseColor(hex: String): Color? = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull()
+private fun parseColor(hex: String): Color? = runCatching { Color(hex.toColorInt()) }.getOrNull()
 
 /** 分组小标题：粗体名字 + 一行灰色小字；dot 给了就在前面放个色点（节日） */
 @Composable
@@ -308,16 +308,22 @@ private fun ItemCard(
 /** 桌面图标预览：底色 + 前景，和桌面上一样的圆角 */
 @Composable
 fun IconPreview(id: String, modifier: Modifier = Modifier) {
-    // 前景 ic_launcher_fg_<id>、底色 ic_launcher_bg_<id>（tools/import_shop_assets.py 生成）；经典是最早那套
-    val context = LocalContext.current
+    // 只缓存资源编号。前景和底色由 Compose 随当前窗口配置重新读取。
     val (fg, bg) = remember(id) {
-        @Suppress("DiscouragedApi")
-        val color = context.resources.getIdentifier("ic_launcher_bg_$id", "color", context.packageName)
-        val drawable = Shop.drawable("ic_launcher_fg_$id")
-        if (id == "default" || drawable == 0 || color == 0) R.drawable.ic_launcher_foreground to R.color.ic_launcher_background
-        else drawable to color
-    }.let { (d, c) -> d to colorResource(c) }
-    Box(modifier.aspectRatio(1f).clip(SmoothShape(22.dp)).background(bg)) {
+        when (id) {
+            "minlight" -> R.drawable.ic_launcher_fg_minlight to R.color.ic_launcher_bg_minlight
+            "sunset" -> R.drawable.ic_launcher_fg_sunset to R.color.ic_launcher_bg_sunset
+            "minimal" -> R.drawable.ic_launcher_fg_minimal to R.color.ic_launcher_bg_minimal
+            "gold" -> R.drawable.ic_launcher_fg_gold to R.color.ic_launcher_bg_gold
+            "mingold" -> R.drawable.ic_launcher_fg_mingold to R.color.ic_launcher_bg_mingold
+            "neon" -> R.drawable.ic_launcher_fg_neon to R.color.ic_launcher_bg_neon
+            "minneon" -> R.drawable.ic_launcher_fg_minneon to R.color.ic_launcher_bg_minneon
+            "pixel" -> R.drawable.ic_launcher_fg_pixel to R.color.ic_launcher_bg_pixel
+            "minpixel" -> R.drawable.ic_launcher_fg_minpixel to R.color.ic_launcher_bg_minpixel
+            else -> R.drawable.ic_launcher_foreground to R.color.ic_launcher_background
+        }
+    }
+    Box(modifier.aspectRatio(1f).clip(SmoothShape(22.dp)).background(colorResource(bg))) {
         Image(painterResource(fg), null, Modifier.fillMaxSize())
     }
 }
@@ -416,8 +422,8 @@ private fun ItemSheet(id: String?, profile: Profile, tryOn: (String) -> Unit, on
         }
         Spacer(Modifier.height(4.dp))
         Row(Modifier.align(Alignment.CenterHorizontally)) {
-            if (bg != null || orn != null) GhostButton("在猫园里试看", Ico.EYE) { tryOn(item) }
-            if (reportStyle != null) GhostButton("试看阅读报告", Ico.EYE) {
+            if (bg != null || orn != null) GhostButton("在猫园里试看", ico = Ico.EYE) { tryOn(item) }
+            if (reportStyle != null) GhostButton("试看阅读报告", ico = Ico.EYE) {
                 onDismiss()
                 Nav.push(Screen.ReportPreview(reportStyle.id))
             }

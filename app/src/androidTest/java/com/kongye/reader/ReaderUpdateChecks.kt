@@ -4,10 +4,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.net.Uri
 import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
-import android.view.PixelCopy
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -34,8 +31,6 @@ import com.kongye.reader.ui.reader.ReaderMenu
 import com.kongye.reader.ui.theme.LightPalette
 import com.kongye.reader.ui.theme.LocalPalette
 import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /** Actual dictionary, parser and Compose screens in a separate debug install. */
 internal class ReaderUpdateChecks(private val test: Instrumentation) {
@@ -179,38 +174,128 @@ internal class ReaderUpdateChecks(private val test: Instrumentation) {
 
     private fun back() {
         test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
-        SystemClock.sleep(700)
+        SystemClock.sleep(1000)
     }
 
     private fun shopReturn() {
-        test.runOnMainSync { Nav.pop() }
-        SystemClock.sleep(700)
-        check(Nav.top == Screen.Shop) { "Dress discarded the shop entry" }
+        // 从已在栈中的装扮绕回同一页，商城应被收起（与 ReadingReportChecks 的去重规则一致）。
+        test.runOnMainSync {
+            check(Nav.stack.toList() == listOf(Screen.Home, Screen.Dress))
+            Nav.pop()
+            check(Nav.top == Screen.Home)
+            Nav.push(Screen.Shop)
+        }
+        SystemClock.sleep(1100)
         for ((index, tab) in listOf("动物", "背景", "饰品", "挂件", "风格").withIndex()) {
-            val scroll = semantics().last { it.config.getOrNull(SemanticsActions.ScrollBy) != null }
-            test.runOnMainSync { scroll.config[SemanticsActions.ScrollBy].action!!.invoke(0f,-100000f) }
-            SystemClock.sleep(350)
+            // HorizontalPager 会预排相邻页，最后一个节点通常是屏外的下一类商品。
+            fun activeGrid() = semantics()
+                .filter { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+                .maxBy { it.boundsInWindow.width * it.boundsInWindow.height }
+            fun scroll(dy: Float) {
+                val grid = activeGrid()
+                test.runOnMainSync { grid.config[SemanticsActions.ScrollBy].action!!.invoke(0f, dy) }
+                SystemClock.sleep(700)
+            }
+            fun position() = activeGrid().config[SemanticsProperties.VerticalScrollAxisRange].value()
+            // 预取行随 Pager 的布局时机变化。截取同一块实际可见的列表像素进行比对。
+            fun viewport(name: String): IntArray {
+                val bitmap = test.captureWindow(activity)
+                File(output, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                val top = activeGrid().boundsInWindow.top.toInt()
+                val w = bitmap.width
+                val h = bitmap.height - top
+                check(top > 0 && h > bitmap.height / 3)
+                val pixels = IntArray(w * h)
+                bitmap.getPixels(pixels, 0, w, 0, top, w, h)
+                bitmap.recycle()
+                return pixels
+            }
             click(tab)
-            val grid = semantics().last { it.config.getOrNull(SemanticsActions.ScrollBy) != null }
-            test.runOnMainSync { grid.config[SemanticsActions.ScrollBy].action!!.invoke(0f,360f) }
-            SystemClock.sleep(450)
-            fun position() = semantics().last { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
-                .config[SemanticsProperties.VerticalScrollAxisRange].value()
+            scroll(-100000f)
+            scroll(360f)
             val before = position()
-            val beforeLabels = allLabels().toSet()
+            val bounds = activeGrid().boundsInWindow
+            val original = viewport("before-shop-$index")
+            fun assertReturn(source: String) {
+                // 横向滑入过程中，预取页或正在退出的页面可能暂时比商品区更大。
+                awaitUi("Shop $tab transition after $source") {
+                    semantics().any { node ->
+                        node.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null &&
+                            node.boundsInWindow == bounds
+                    }
+                }
+                val after = position()
+                val restored = viewport("after-shop-$index-$source")
+                val visible = semantics().filter { !it.boundsInWindow.isEmpty }
+                val selected = visible.filter { it.config.getOrNull(SemanticsProperties.Selected) == true }
+                check(Nav.top == Screen.Shop && selected.any { target ->
+                    visible.any { tab in labels(it) && target.boundsInWindow.contains(it.boundsInWindow.center) }
+                }) { "Lost shop tab $tab after $source" }
+                check(kotlin.math.abs(after - before) < .05f) { "Shop $tab after $source: $before -> $after" }
+                check(original.size == restored.size)
+                val changed = original.indices.count { original[it] != restored[it] }
+                check(changed <= original.size / 500) { "Shop $tab after $source: $changed changed pixels" }
+                log.append("Shop $tab after $source: position=$after, changed pixels=$changed/${original.size}\n")
+            }
             test.runOnMainSync { Nav.push(Screen.Achievements) }
-            SystemClock.sleep(700)
+            // 等待旧商城页从 AnimatedContent 移除。首次渲染成就页可能耗时超过一秒。
+            awaitUi("Achievements transition") {
+                val shown = allLabels()
+                "夜之城" in shown && "饰品" !in shown && "挂件" !in shown
+            }
             click("夜之城")
-            check(allLabels().any { it == "试看 · 夜之城" }) { "Preview did not start" }
+            awaitUi("Preview did not start") { "试看 · 夜之城" in allLabels() }
             back()
             check(Nav.top==Screen.Shop) { "Back merely reset the badge preview" }
-            check(kotlin.math.abs(position()-before) < 0.05f && allLabels().toSet()==beforeLabels) { "Shop category/position lost after achievements: $tab" }
+            assertReturn("achievements")
             test.runOnMainSync { Nav.dress(listOf(0,1,2,1,3)[index]) }
-            SystemClock.sleep(650)
+            SystemClock.sleep(1000)
             back()
-            check(Nav.top==Screen.Shop && kotlin.math.abs(position()-before)<0.05f && allLabels().toSet()==beforeLabels) { "Shop category/position lost after dress: $tab" }
+            assertReturn("dress")
             screenshot("return-shop-$index")
             log.append("Shop $tab: achievements preview back and dress back retained category/scroll\n")
+        }
+    }
+
+    /** 重放实际卡住的三章书，从第一章点按翻到短章之后，末尾必须能判定完本。 */
+    private fun scrollPastShortChapter() {
+        val input = File.createTempFile("three-chapters-", ".txt", test.targetContext.filesDir)
+        input.writeText("第一章 起点\n" + (1..45).joinToString("\n") { "第 $it 行。滚动观察屏幕，读到下一章。" } +
+            "\n第二章 过渡\n一行。\n第三章 终点\n看得见这行才算成功。")
+        test.runOnMainSync { Importer.start(listOf(Uri.fromFile(input)), false) }
+        val deadline = SystemClock.uptimeMillis() + 15000
+        while (Importer.busy != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(80)
+        val book = Library.books.value.single { it.sourceName == input.name }
+        try {
+            test.runOnMainSync { Settings.update { it.copy(turnMode = 2) }; Nav.openBook(book.id) }
+            SystemClock.sleep(1800)
+            fun next() {
+                val view = activity.window.decorView
+                val start = SystemClock.uptimeMillis()
+                for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, view.width * .86f, view.height * .5f, 0)
+                    event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    test.runOnMainSync { activity.dispatchTouchEvent(event) }
+                    event.recycle()
+                    SystemClock.sleep(50)
+                }
+                SystemClock.sleep(900)
+            }
+            for (tap in 1..12) {
+                next()
+                val saved = checkNotNull(Library.get(book.id))
+                log.append("Scroll $tap: chapter=${saved.chapter + 1} offset=${saved.offset} progress=${saved.progress}\n")
+                if (saved.chapter == 2) break
+            }
+            screenshot("scroll-third")
+            check(Library.get(book.id)?.chapter == 2) { "Short chapter blocked scrolling to the third" }
+            next()
+            check(Library.get(book.id)?.finished == true) { "Last short chapter cannot finish" }
+        } finally {
+            test.runOnMainSync { Nav.home() }
+            SystemClock.sleep(850)
+            Library.remove(book.id)
+            input.delete()
         }
     }
 
@@ -221,9 +306,9 @@ internal class ReaderUpdateChecks(private val test: Instrumentation) {
         val until = SystemClock.uptimeMillis()+15000
         while (Importer.busy!=null && SystemClock.uptimeMillis()<until) SystemClock.sleep(100)
         val book = Library.books.value.last { it.sourceName==input.name }
-        fun touch(long: Boolean) {
+        fun touch(long: Boolean, line: Float = .45f) {
             val x=activity.window.decorView.width*0.43f
-            val y=activity.window.decorView.height*0.45f
+            val y=activity.window.decorView.height*line
             val down=SystemClock.uptimeMillis()
             fun event(action: Int) {
                 val ev=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,y,0)
@@ -242,7 +327,11 @@ internal class ReaderUpdateChecks(private val test: Instrumentation) {
                 SystemClock.sleep(1400)
                 touch(false)
                 check("目录" in allLabels() && "样式" in allLabels()) { "Reader menu did not open, mode=$mode" }
-                touch(true)
+                // 段落最后一行只有两个字，换行位置随字号和屏幕宽度变化。
+                for (line in listOf(.386f, .45f, .512f, .57f)) {
+                    touch(true, line)
+                    if ("复制" in allLabels()) break
+                }
                 val labels=allLabels()
                 check("复制" in labels && "字典" in labels && "全选" in labels) { "Long press failed to select: mode=$mode labels=$labels" }
                 check(labels.any { it in setOf("词语", "单字", "书中人物") }) { "Dictionary card missing: mode=$mode labels=$labels" }
@@ -261,8 +350,30 @@ internal class ReaderUpdateChecks(private val test: Instrumentation) {
 
     private fun allLabels(): List<String> = semantics().flatMap(::labels)
 
+    private fun awaitUi(description: String, ready: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 6000
+        while (!ready()) {
+            if (SystemClock.uptimeMillis() >= end) {
+                screenshot("failed-state")
+                error(description)
+            }
+            SystemClock.sleep(100)
+        }
+    }
+
     private fun click(label: String) {
-        val nodes = semantics()
+        // 渲染较慢时，固定等待会读到动画起点的坐标。连续核对屏幕位置，保留真实触摸路径。
+        var previous: androidx.compose.ui.geometry.Rect? = null
+        var stableSince = 0L
+        awaitUi("Missing or moving label $label") {
+            val bounds = semantics().lastOrNull { label in labels(it) && !it.boundsInWindow.isEmpty }?.boundsInWindow
+            if (bounds != previous) {
+                previous = bounds
+                stableSince = SystemClock.uptimeMillis()
+            }
+            bounds != null && SystemClock.uptimeMillis() - stableSince >= 320
+        }
+        val nodes = semantics().filter { !it.boundsInWindow.isEmpty }
         val target = nodes.lastOrNull { label in labels(it) } ?: error("Missing label $label; found=${nodes.flatMap(::labels)}")
         val center = target.boundsInRoot.center
         val clickable = nodes.filter { it.config.getOrNull(SemanticsActions.OnClick)?.action != null && it.boundsInRoot.contains(center) }
@@ -279,15 +390,12 @@ internal class ReaderUpdateChecks(private val test: Instrumentation) {
             event.recycle()
             SystemClock.sleep(40)
         }
-        SystemClock.sleep(450)
+        // 等窗口切换、分页滑动和弹层动画结束，再读取节点的屏幕坐标。
+        SystemClock.sleep(1100)
     }
 
     private fun screenshot(name: String) {
-        val bitmap = Bitmap.createBitmap(activity.window.decorView.width, activity.window.decorView.height, Bitmap.Config.ARGB_8888)
-        val latch = CountDownLatch(1)
-        var status = -1
-        test.runOnMainSync { PixelCopy.request(activity.window, bitmap, { status=it; latch.countDown() }, Handler(Looper.getMainLooper())) }
-        check(latch.await(3, TimeUnit.SECONDS) && status==PixelCopy.SUCCESS)
+        val bitmap = test.captureWindow(activity)
         File(output,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
         bitmap.recycle()
     }
@@ -304,13 +412,13 @@ internal class ReaderUpdateChecks(private val test: Instrumentation) {
         }) as MainActivity
         SystemClock.sleep(3500)
         test.runOnMainSync { Nav.dress(1) }
-        SystemClock.sleep(500)
+        SystemClock.sleep(1300)
         val shownBackgrounds = allLabels().filter { it.startsWith("猫园背景：") }
         val unlockedBackgrounds = Shop.catalog.backgrounds.filter { Profiles.value.has(it.id) }.map { "猫园背景：${it.name}" }
         check(shownBackgrounds.toSet()==unlockedBackgrounds.toSet()) { "Locked background is visible: $shownBackgrounds vs $unlockedBackgrounds" }
         screenshot("dress-garden-owned")
         test.runOnMainSync { Nav.dress(3,"icon_neon") }
-        SystemClock.sleep(650)
+        SystemClock.sleep(1000)
         val expected = Shop.catalog.icons.filter { Profiles.value.has("icon_${it.id}") }.map { "桌面图标：${it.name}" }
         check(allLabels().filter { it.startsWith("桌面图标：") }.toSet()==expected.toSet()) { "Locked icons visible in dress" }
         check(Profiles.value.icon=="default") { "Navigation automatically changed the active icon" }
@@ -335,6 +443,7 @@ internal class ReaderUpdateChecks(private val test: Instrumentation) {
         SystemClock.sleep(450)
         check("清空阅读记录" !in allLabels()) { "Destructive clear-records action remains in settings" }
         log.append("UI: owned-only backgrounds/icons, shop target round trip, manual apply, clear-records removal passed\n")
+        scrollPastShortChapter()
         readerLongPress()
         test.runOnMainSync {
             activity.setContent {

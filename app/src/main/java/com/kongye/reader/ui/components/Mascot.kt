@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.kongye.reader.data.Shop
 import com.kongye.reader.ui.theme.K
 
 /** 吉祥物黑猫的画稿，坐标系 200×200 */
@@ -57,69 +58,63 @@ fun CatMascot(
     gold: Boolean = false,
     /** 鎏金墨团：墨团的取景和姿势，颜色是自己的 */
     goldMin: Boolean = false,
+    /** 只有猫园来客传入装扮，空状态、关于页等插画保持原样。 */
+    outfit: Map<String, String> = emptyMap(),
 ) {
     val c = K.c
-    val time = if (blink || pose == CatPose.LOAF) assetTime() else 0f
+    val loaf = pose == CatPose.LOAF
+    val time = if (blink || loaf) assetTime() else 0f
     val bodyColor = color.takeIf { it != c.ink }
+    val eyeColor = eye.takeIf { bodyColor != null }
+    val id = when {
+        goldMin -> Shop.GOLDMIN
+        minimal -> Shop.MINCAT
+        gold -> Shop.GOLDCAT
+        else -> Shop.MASCOT
+    }
+    val animal = if (outfit.isEmpty()) null else Shop.wearer(id)
+    val pieces = if (animal == null) emptyList() else outfitPieces(animal, outfit)
+    val ground = shadow && pieces.none { it.slot == "H" }
+    val leaf = accent && pieces.none { it.slot == "A" }
     Canvas(modifier.size(size)) {
-        if (gold) {
-            if (pose == CatPose.SIT) {
-                val s = this.size.minDimension / 210f
-                withTransform({
-                    if (flip) scale(-1f, 1f, pivot = center)
-                    translate((this@Canvas.size.width - 240f * s) / 2f, -35f * s)
-                    scale(s, s, pivot = Offset.Zero)
-                }) { if (sleep) drawGoldSleep(c.dark, time, accent, shadow) else drawGoldFocus(c.dark, time, accent, shadow = shadow) }
-            } else {
-                val s = this.size.minDimension / 200f
-                withTransform({
-                    if (flip) scale(-1f, 1f, pivot = center)
-                    scale(s, s, pivot = Offset.Zero)
-                    translate(-32f, -55f)
-                }) { drawGoldLoaf(c.dark, time, shadow) }
+        val small = minimal || goldMin
+        val scale = this.size.minDimension / (if (loaf) 200f else 210f)
+        val (k, ox, oy) = when {
+            loaf && small -> Triple(scale, -18f * scale, -15f * scale)
+            loaf -> Triple(scale, -32f * scale, -55f * scale)
+            small -> minimalFrame()
+            else -> Triple(scale, (this.size.width - 240f * scale) / 2f, -35f * scale)
+        }
+        withTransform({ if (flip) scale(-1f, 1f, pivot = center) }) {
+            fun dress(behind: Boolean) {
+                if (animal != null) drawOutfit(animal, pieces, k, ox, oy, behind, seconds = time, sleeping = sleep, loaf = loaf)
             }
-        } else if (minimal || goldMin) {
-            val (k, ox, oy) = if (pose == CatPose.SIT) minimalFrame() else {
-                // 趴着：和经典趴姿一样的取景（200 宽的格子，脚踩同一条线）
-                val s = this.size.minDimension / 200f
-                Triple(s, -18f * s, -15f * s)
-            }
-            withTransform({
-                if (flip) scale(-1f, 1f, pivot = center)
-                translate(ox, oy)
-                scale(k, k, pivot = Offset.Zero)
-            }) {
-                if (goldMin) when {
-                    pose == CatPose.LOAF -> drawGoldMinLoaf(c.dark, time, shadow)
-                    sleep -> drawGoldMinSleep(c.dark, time, accent, shadow)
-                    else -> drawGoldMinFocus(c.dark, time, accent, shadow = shadow)
-                } else when {
-                    pose == CatPose.LOAF -> drawMinimalLoaf(c.dark, time, bodyColor, if (bodyColor != null) eye else null, shadow)
-                    sleep -> drawMinimalSleep(c.dark, time, accent, bodyColor, shadow)
-                    else -> drawMinimalFocus(c.dark, time, accent, bodyColor = bodyColor, shadow = shadow)
+            dress(true)
+            withTransform({ translate(ox, oy); scale(k, k, pivot = Offset.Zero) }) {
+                when (id) {
+                    Shop.GOLDMIN -> when {
+                        loaf -> drawGoldMinLoaf(c.dark, time, ground)
+                        sleep -> drawGoldMinSleep(c.dark, time, leaf, ground)
+                        else -> drawGoldMinFocus(c.dark, time, leaf, shadow = ground)
+                    }
+                    Shop.MINCAT -> when {
+                        loaf -> drawMinimalLoaf(c.dark, time, bodyColor, eyeColor, ground)
+                        sleep -> drawMinimalSleep(c.dark, time, leaf, bodyColor, ground)
+                        else -> drawMinimalFocus(c.dark, time, leaf, bodyColor = bodyColor, shadow = ground)
+                    }
+                    Shop.GOLDCAT -> when {
+                        loaf -> drawGoldLoaf(c.dark, time, ground)
+                        sleep -> drawGoldSleep(c.dark, time, leaf, ground)
+                        else -> drawGoldFocus(c.dark, time, leaf, shadow = ground)
+                    }
+                    else -> when {
+                        loaf -> drawImportedLoaf(c.dark, time, bodyColor, eyeColor, detail, ground)
+                        sleep -> drawImportedSleep(c.dark, time, leaf, bodyColor, detail, ground)
+                        else -> drawImportedFocus(c.dark, time, leaf, Offset.Zero, bodyColor, detail, ground)
+                    }
                 }
             }
-        } else if (pose == CatPose.SIT) {
-            val s = this.size.minDimension / 210f
-            withTransform({
-                if (flip) scale(-1f, 1f, pivot = center)
-                translate((this@Canvas.size.width - 240f * s) / 2f, -35f * s)
-                scale(s, s, pivot = Offset.Zero)
-            }) {
-                if (sleep) drawImportedSleep(c.dark, time, accent, bodyColor, detail, shadow)
-                else drawImportedFocus(c.dark, time, accent, Offset.Zero, bodyColor, detail, shadow)
-            }
-        } else {
-            val s = this.size.minDimension / 200f
-            withTransform({
-                if (flip) scale(-1f, 1f, pivot = center)
-                scale(s, s, pivot = Offset.Zero)
-                // Fit the supplied 240×260 drawing to the existing 200×200 slot,
-                // keeping the continuous curled tail completely inside the canvas.
-                translate(-32f, -55f)
-            }) {
-                drawImportedLoaf(c.dark, time, bodyColor, if (bodyColor != null) eye else null, detail, shadow)
-            }
+            dress(false)
         }
     }
 }

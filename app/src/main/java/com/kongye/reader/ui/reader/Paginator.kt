@@ -24,6 +24,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import com.kongye.reader.data.BookContent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /** 版面参数：任何一项变了都要重新分页 */
 data class PageSpec(
@@ -71,7 +74,12 @@ class ChapterPages(
     fun toBody(chunk: Int, layout: Int): Int = chunkStart[chunk] + (layout - prefix[chunk]).coerceAtLeast(0)
 
     fun inTitle(chunk: Int, layout: Int): Boolean = layout < prefix[chunk]
+
+    /** 与 LazyColumn 实际绘制的每页高度（含章间距）一致。 */
+    val scrollHeight = pages.sumOf { it.scrollHeight }
 }
+
+val PageRef.scrollHeight: Int get() = (next - top + gapAfter).roundToInt().coerceAtLeast(1)
 
 /** 段落之间的占位字符：换行换成它，字数不变，章节里的字符偏移照旧 */
 const val PARA_GAP = '\u200B'
@@ -269,6 +277,7 @@ class Paginator(private val content: BookContent, private val spec: PageSpec, pr
             if (e < body.length) {
                 val nl = body.lastIndexOf('\n', e)
                 if (nl > s + max / 2) e = nl + 1
+                else if (body[e - 1].isHighSurrogate() && body[e].isLowSurrogate()) e++
             }
             out += s to e
             s = e
@@ -361,9 +370,32 @@ class ReaderState(val content: BookContent, startChapter: Int, startOffset: Int)
         mark(off)
     }
 
-    /** 只留当前章前后两章的排版，长时间阅读不至于越占越多内存 */
-    fun trim() {
-        val keep = chapter - 2..chapter + 2
+    /** 横向翻页预排前后各一章；滚动时两侧各备足一屏，连续短章也不会卡在列表末端。 */
+    suspend fun prepareWindow(pg: Paginator, scrollHeight: Int) {
+        val center = chapter
+        suspend fun load(index: Int): ChapterPages {
+            layouts[index]?.let { return it }
+            val cp = withContext(Dispatchers.Default) { pg.get(index) }
+            if (paginator === pg && chapter == center) layouts[index] = cp
+            return cp
+        }
+        val current = load(center)
+        if (paginator !== pg || chapter != center) return
+        resolve(current)
+        suspend fun edge(direction: Int): Int {
+            var at = center
+            var height = 0
+            while (height < scrollHeight.coerceAtLeast(1) && at + direction in 0..last) {
+                at += direction
+                height += load(at).scrollHeight
+                if (paginator !== pg || chapter != center) break
+            }
+            return at
+        }
+        val high = edge(1)
+        val low = edge(-1)
+        if (paginator !== pg || chapter != center) return
+        val keep = if (scrollHeight > 0) low..high else center - 2..center + 2
         layouts.keys.filter { it !in keep }.forEach { layouts.remove(it) }
     }
 }

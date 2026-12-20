@@ -101,7 +101,7 @@ private fun compute(list: List<Session>, p: Period, anchor: LocalDate): StatsDat
         Period.YEAR -> anchor.withDayOfYear(1) to anchor.withDayOfYear(anchor.lengthOfYear())
         Period.ALL -> (list.minOfOrNull { Stats.date(it.start) } ?: today) to today
     }
-    val inRange = list.filter { val d = Stats.date(it.start); d >= from && d <= to }
+    val inRange = Stats.inPeriod(list, from, to)
     val byDay = Stats.byDay(inRange)
     val total = inRange.sumOf { it.millis }
     val bars = when (p) {
@@ -160,8 +160,8 @@ fun StatsScreen(reportTheme: String? = null) {
     val today = Stats.today()
     var anchor by remember { mutableStateOf(today) }
     val p = Period.entries[period]
-    val data = remember(sessions, period, anchor) { compute(sessions, p, anchor) }
-    val streak = remember(sessions) { Stats.streak(sessions) }
+    val data = remember(sessions, period, anchor, today) { compute(sessions, p, anchor) }
+    val streak = remember(sessions, today) { Stats.streak(sessions) }
     var sharing by remember { mutableStateOf(reportTheme != null) }
 
     fun shifted(dir: Long): LocalDate = when (p) {

@@ -262,17 +262,17 @@ private fun BookSheet(id: String?, onDismiss: () -> Unit, onEdit: (String) -> Un
         }
         Spacer(Modifier.height(8.dp))
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            GhostButton(if (b.finished) "标为在读" else "标为读完", Ico.CHECK) {
+            GhostButton(if (b.finished) "标为在读" else "标为读完", ico = Ico.CHECK) {
                 Library.update(b.id) { it.copy(finished = !it.finished) }
                 onDismiss()
             }
-            GhostButton("从头读", Ico.REFRESH) {
+            GhostButton("从头读", ico = Ico.REFRESH) {
                 Library.update(b.id) { it.copy(chapter = 0, offset = 0, progress = 0f, finished = false) }
                 onDismiss()
                 Toast.show("进度已清零")
             }
-            GhostButton("编辑", Ico.EDIT) { onEdit(b.id) }
-            GhostButton("删除", Ico.TRASH, color = c.accent) { onDelete(b.id) }
+            GhostButton("编辑", ico = Ico.EDIT) { onEdit(b.id) }
+            GhostButton("删除", ico = Ico.TRASH, color = c.accent) { onDelete(b.id) }
         }
     }
 }
@@ -322,7 +322,7 @@ private fun BookInfoSheet(id: String?, onDismiss: () -> Unit) {
                 Toast.show("已保存")
             }
             Spacer(Modifier.height(4.dp))
-            GhostButton(if (busy) "正在识别…" else "重新识别书籍", Ico.TOC, Modifier.align(Alignment.CenterHorizontally)) {
+            GhostButton(if (busy) "正在识别…" else "重新识别书籍", modifier = Modifier.align(Alignment.CenterHorizontally), ico = Ico.TOC) {
                 if (!busy) {
                     busy = true
                     scope.launch {

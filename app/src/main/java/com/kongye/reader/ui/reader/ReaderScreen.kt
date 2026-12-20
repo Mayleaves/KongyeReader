@@ -105,6 +105,7 @@ import com.kongye.reader.data.BookContent
 import com.kongye.reader.data.Dict
 import com.kongye.reader.data.Library
 import com.kongye.reader.data.Profiles
+import com.kongye.reader.data.ReadingSpan
 import com.kongye.reader.data.Session
 import com.kongye.reader.data.Settings
 import com.kongye.reader.data.Stats
@@ -199,7 +200,7 @@ private fun MissingBook(book: Book) {
         Spacer(Modifier.weight(1f))
         InkButton("返回", Modifier.size(width = 280.dp, height = 60.dp)) { Nav.pop() }
         Spacer(Modifier.height(12.dp))
-        GhostButton("从书架移除", Ico.TRASH) {
+        GhostButton("从书架移除", ico = Ico.TRASH) {
             Nav.pop()
             Library.remove(book.id)
         }
@@ -218,7 +219,12 @@ private class ReadTracker(private val bookId: String, private val title: String)
     private var toCh = ""
     var active = 0L
         private set
-    var finished = false
+    private val spans = mutableListOf<ReadingSpan>()
+    private var finishedAt: Long? = null
+
+    fun finish() {
+        if (running && finishedAt == null) finishedAt = System.currentTimeMillis()
+    }
 
     fun resume(ch: String) {
         val now = System.currentTimeMillis()
@@ -229,7 +235,8 @@ private class ReadTracker(private val bookId: String, private val title: String)
             pages = 0
             fromCh = ch
             toCh = ch
-            finished = false
+            spans.clear()
+            finishedAt = null
         }
         lastTick = now
         lastInteract = now
@@ -238,7 +245,12 @@ private class ReadTracker(private val bookId: String, private val title: String)
     fun tick() {
         if (!running) return
         val now = System.currentTimeMillis()
-        if (now - lastInteract < 5 * 60_000) active += now - lastTick
+        if (now > lastTick && now - lastInteract < 5 * 60_000) {
+            active += now - lastTick
+            val last = spans.lastOrNull()
+            if (last != null && last.end == lastTick) spans[spans.lastIndex] = ReadingSpan(last.start, now)
+            else spans.add(ReadingSpan(lastTick, now))
+        }
         lastTick = now
     }
 
@@ -257,12 +269,13 @@ private class ReadTracker(private val bookId: String, private val title: String)
         tick()
         running = false
         val spent = active
-        Stats.record(Session(bookId, title, start, System.currentTimeMillis(), spent, pages, fromCh, toCh, finished))
+        Stats.record(Session(bookId, title, start, lastTick, spent, pages, fromCh, toCh,
+            finished = finishedAt != null, activeSpans = spans.toList(), finishedAt = finishedAt))
         if (spent > 0) Library.update(bookId) { it.copy(readMillis = it.readMillis + spent) }
     }
 }
 
-private class Geo(
+internal class Geo(
     val marginPx: Int,
     val textTopPx: Int,
     val textW: Dp,
@@ -455,20 +468,12 @@ private fun Reader(
             state.pending = off
             state.paginator = Paginator(content, spec, measurer)
         }
-        // 排好当前章和前后各一章
+        // 连续短章可能一屏显示好几章，不能只按章数预加载。
         val pg = state.paginator
-        LaunchedEffect(pg, state.chapter) {
+        val scrollMode = settings.turnMode == 2
+        LaunchedEffect(pg, state.chapter, scrollMode) {
             pg ?: return@LaunchedEffect
-            val ch = state.chapter
-            state.layouts[ch]?.let { state.resolve(it) }
-            for (target in intArrayOf(ch, ch + 1, ch - 1)) {
-                if (target !in 0..state.last || state.layouts.containsKey(target)) continue
-                val cp = withContext(Dispatchers.Default) { pg.get(target) }
-                if (state.paginator !== pg) return@LaunchedEffect
-                state.layouts[target] = cp
-                state.resolve(cp)
-            }
-            state.trim()
+            state.prepareWindow(pg, if (scrollMode) spec.height else 0)
         }
         // 保存进度
         val ref = state.currentRef()
@@ -476,8 +481,7 @@ private fun Reader(
         LaunchedEffect(state.chapter, ref, anchor) {
             val r = ref ?: return@LaunchedEffect
             if (state.pending != null) return@LaunchedEffect
-            // 上下滚动时位置变得很勤，停稳一会儿再记
-            if (anchor != null) delay(400)
+            // 内存进度随行更新，写盘由 Library 合并。快速返回书架也不会取消最后一次记录。
             val off = anchor ?: r.start
             val prog = content.progressOf(state.chapter, off)
             val ch = state.chapter
@@ -486,14 +490,13 @@ private fun Reader(
 
         // —— 翻页 ——
         val wf = w.toFloat()
-        val scrollMode = settings.turnMode == 2
         val listState = rememberLazyListState()
         var offset by remember { mutableFloatStateOf(0f) }
         val job = remember { arrayOfNulls<Job>(1) }
         val anim = settings.turnMode
 
         fun finishBook() {
-            tracker.finished = true
+            tracker.finish()
             Library.update(book.id) { it.copy(finished = true, progress = 1f) }
             finishedShown = true
         }
@@ -514,7 +517,9 @@ private fun Reader(
             }
             tracker.touch()
             if (scrollMode) {
-                if (dir > 0 && !listState.canScrollForward && state.chapter == state.last) {
+                val lastKey = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.key as? Long
+                if (dir > 0 && !listState.canScrollForward && lastKey != null &&
+                    (lastKey shr 32).toInt() == state.last) {
                     finishBook()
                     return
                 }
@@ -1007,7 +1012,7 @@ private fun androidx.compose.foundation.layout.BoxScope.StatusRow(status: Status
 
 /** 上下滚动：把排好的页一页接一页竖着排，前后章排好了就接上 */
 @Composable
-private fun ScrollReader(
+internal fun ScrollReader(
     state: ReaderState,
     content: BookContent,
     paper: Paper,
@@ -1016,7 +1021,7 @@ private fun ScrollReader(
     showStatus: Boolean,
     listState: LazyListState,
     sel: Sel?,
-    tap: Modifier,
+    modifier: Modifier,
     onPosition: (Int, Int, Int) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -1031,14 +1036,18 @@ private fun ScrollReader(
     }
     // 跳转（目录、进度条、重新分页）后滚到目标页；没对上之前不拿滚动位置去改阅读位置
     var synced by remember { mutableIntStateOf(-1) }
-    LaunchedEffect(Unit) { state.mark() }
+    // 书末几章可能共用同一屏。实际滚动前，保留用户指定的章节和字位。
+    var seekTop by remember { mutableStateOf<Pair<Any, Int>?>(null) }
+    LaunchedEffect(Unit) { if (state.pending == null) state.mark(state.currentOffset()) }
     LaunchedEffect(state.seek, chapters) {
         if (synced == state.seek) return@LaunchedEffect
         var idx = 0
         for (cp in chapters) {
             if (cp.index == state.seekChapter) {
-                // 下一章还没排好时列表可能还不到一屏长，滚过去会被截住：等它接上再滚
-                if (cp.index < state.last && chapters.none { it.index == cp.index + 1 }) return@LaunchedEffect
+                // 跳转前等两侧有足够的排版，避免短章被临时的列表边界截住。
+                val height = with(density) { geo.textH.roundToPx() }
+                if (chapters.last().index < state.last && chapters.sumOf { if (it.index > cp.index) it.scrollHeight else 0 } < height) return@LaunchedEffect
+                if (chapters.first().index > 0 && chapters.sumOf { if (it.index < cp.index) it.scrollHeight else 0 } < height) return@LaunchedEffect
                 val p = state.seekPage.coerceIn(0, cp.pages.lastIndex)
                 // 要回到的那一行在这一页里往下多少（0 是章首，连标题一起露出来）
                 var dy = 0
@@ -1049,8 +1058,12 @@ private fun ScrollReader(
                     val lo = cp.toLayout(r.chunk, off).coerceIn(0, lay.layoutInput.text.length)
                     dy = (lay.getLineTop(lay.getLineForOffset(lo)) - r.top).toInt().coerceAtLeast(0)
                 }
+                val requested = state.seek
                 listState.scrollToItem(idx + p, dy)
-                synced = state.seek
+                if (requested != state.seek) return@LaunchedEffect
+                seekTop = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.key to it.offset }
+                state.anchor = off.takeIf { it >= 0 }?.coerceAtMost(content.chapters[cp.index].let { it.end - it.start })
+                synced = requested
                 return@LaunchedEffect
             }
             idx += cp.pages.size
@@ -1060,18 +1073,31 @@ private fun ScrollReader(
     LaunchedEffect(listState) {
         // 当前位置看屏幕上方约五分之一处的那一页：一章很短、上一章只露个尾巴时，算作已经读到下一章
         snapshotFlow {
+            if (synced != state.seek) return@snapshotFlow null
             val info = listState.layoutInfo
             val probe = info.viewportStartOffset + (info.viewportEndOffset - info.viewportStartOffset) / 5
-            val item = info.visibleItemsInfo.firstOrNull { it.offset + it.size > probe } ?: info.visibleItemsInfo.firstOrNull()
+            val visible = info.visibleItemsInfo
+            val first = visible.firstOrNull() ?: return@snapshotFlow null
+            if (seekTop == (first.key to first.offset)) return@snapshotFlow null
+            val lastKey = visible.lastOrNull()?.key as? Long
+            val item = when {
+                !listState.canScrollBackward -> visible.firstOrNull()
+                !listState.canScrollForward && lastKey != null && (lastKey shr 32).toInt() == state.last ->
+                    visible.firstOrNull { ((it.key as Long) shr 32).toInt() == state.last }
+                else -> visible.firstOrNull { it.offset + it.size > probe } ?: visible.firstOrNull()
+            }
             item?.let { (it.key as? Long)?.let { k -> k to (-it.offset).coerceAtLeast(0) } }
         }.collect { v ->
             val (k, dy) = v ?: return@collect
-            if (synced == state.seek) position((k shr 32).toInt(), (k and 0xffffffffL).toInt(), dy)
+            if (synced == state.seek && state.pending == null) {
+                seekTop = null
+                position((k shr 32).toInt(), (k and 0xffffffffL).toInt(), dy)
+            }
         }
     }
     val selColor = K.c.accent.copy(alpha = if (paper.dark) 0.32f else 0.2f)
 
-    Box(Modifier.fillMaxSize().then(tap)) {
+    Box(modifier.fillMaxSize()) {
         T(
             content.chapters[state.chapter].title, 11.sp, paper.sub,
             modifier = Modifier
@@ -1090,7 +1116,7 @@ private fun ScrollReader(
                 items(cp.pages.size, key = { p -> pageKey(cp.index, p) }) { p ->
                     val ref = cp.pages[p]
                     val layout = cp.layouts[ref.chunk]
-                    val hDp = with(density) { (ref.next - ref.top + ref.gapAfter).coerceAtLeast(1f).toDp() }
+                    val hDp = with(density) { ref.scrollHeight.toDp() }
                     Canvas(
                         Modifier
                             .fillMaxWidth()
@@ -1149,7 +1175,7 @@ private fun FinishPage(book: Book, live: Long, onStay: () -> Unit) {
             if (Nav.top != Screen.Shelf) Nav.push(Screen.Shelf)
         }
         Spacer(Modifier.height(12.dp))
-        GhostButton("再翻翻", Ico.BACK, onClick = onStay)
+        GhostButton("再翻翻", ico = Ico.BACK, onClick = onStay)
         Spacer(Modifier.height(40.dp))
     }
 }

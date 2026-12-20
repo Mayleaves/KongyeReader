@@ -41,6 +41,10 @@ def build(check=False):
                 assert 0<=i<len(paths),(aid,motion['name'],i)
                 assert i not in assigned and i not in shadows,(aid,i)
                 assigned[i]=motion['name']
+        # The flying pig already wears a halo. Keep it separate so headwear can replace it.
+        if aid == 'flypig':
+            assert paths[-1].get(A+'strokeColor') == '#FFB800'
+            assigned[len(paths)-1] = 'halo'
         runs=[]
         for i in range(len(paths)):
             if i in shadows: continue
@@ -68,7 +72,10 @@ def build(check=False):
             dest=directory/(res+'.xml')
             if check:assert dest.read_text(encoding='utf-8')==content,dest
             else:dest.write_text(content,encoding='utf-8')
-            layers.append(dict(res=res,motion=group))
+            if group == 'halo':
+                layers.append(dict(res=res, motion='', hiddenBy='A'))
+            else:
+                layers.append(dict(res=res,motion=group))
         motions=[{k:v for k,v in m.items() if k!='paths'} for m in recipes[aid]]
         result[aid]=dict(layers=layers,motions=motions)
     assert set(result)==set(recipes) or all(a['private'] for a in catalog['animals'] if a['id'] in set(recipes)-set(result))

@@ -608,6 +608,10 @@ for old in (RES / 'drawable').glob('shop_*.xml'):
     old.unlink()
 print(f'转换 {len(jobs)} 个 SVG …')
 convert(jobs)
+from shop_vectors import optimize_vector
+for _, out in jobs:
+    if out.stem.startswith('shop_'):
+        optimize_vector(out)
 from split_animal_shadows import split_animal_shadows
 split_animal_shadows(RES)
 split_animal_shadows(RES_PRIVATE)
@@ -630,7 +634,7 @@ for _, out in icon_jobs:
 from update_classic_sunset_icon import update as update_classic_sunset_icon
 update_classic_sunset_icon()
 for key, color in icon_bg.items():
-    (RES / 'mipmap-anydpi-v26' / f'ic_launcher_{key}.xml').write_text(f'''<?xml version="1.0" encoding="utf-8"?>
+    (RES / 'mipmap-anydpi' / f'ic_launcher_{key}.xml').write_text(f'''<?xml version="1.0" encoding="utf-8"?>
 <!-- 生成：tools/import_shop_assets.py -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_bg_{key}" />

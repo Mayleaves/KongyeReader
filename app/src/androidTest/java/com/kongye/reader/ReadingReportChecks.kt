@@ -182,14 +182,30 @@ internal class ReadingReportChecks(private val test: Instrumentation) {
                 for (i in 0 until node.childCount) find(node.getChild(i), label)?.let { return it }
                 return null
             }
-            val root = test.uiAutomation.rootInActiveWindow
-            check(root.packageName == context.packageName)
-            var shareNode = find(root, "分享阅读报告") ?: error("Stats share entry missing")
+            // 首次连接无障碍服务或窗口切换时可能短暂无根节点。只对本测试包分发操作。
+            fun activeRoot(): AccessibilityNodeInfo {
+                val end = SystemClock.uptimeMillis() + 6000
+                while (SystemClock.uptimeMillis() < end) {
+                    val node = test.uiAutomation.rootInActiveWindow
+                    if (node != null && node.packageName == context.packageName) return node
+                    SystemClock.sleep(100)
+                }
+                error("Reading report window unavailable")
+            }
+            fun awaitNode(label: String): AccessibilityNodeInfo {
+                val end = SystemClock.uptimeMillis() + 8000
+                do {
+                    find(activeRoot(), label)?.let { return it }
+                    SystemClock.sleep(120)
+                } while (SystemClock.uptimeMillis() < end)
+                error("Reading report control missing: $label")
+            }
+            var shareNode = awaitNode("分享阅读报告")
             while (!shareNode.isClickable) shareNode = shareNode.parent ?: error("Share entry cannot be clicked")
             check(shareNode.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             SystemClock.sleep(1800)
-            check(find(test.uiAutomation.rootInActiveWindow, "阅读报告预览") != null)
-            check(find(test.uiAutomation.rootInActiveWindow, "保存图片") != null)
+            awaitNode("阅读报告预览")
+            awaitNode("保存图片")
             for (dark in listOf(false, true)) {
                 test.runOnMainSync { activity.setContent {
                     CompositionLocalProvider(LocalPalette provides if (dark) DarkPalette else LightPalette) {
@@ -208,17 +224,14 @@ internal class ReadingReportChecks(private val test: Instrumentation) {
                 bitmap.recycle()
             }
             fun tap(label: String) {
-                val active = test.uiAutomation.rootInActiveWindow
-                check(active.packageName == context.packageName)
-                var node = find(active, label) ?: error("Missing action: $label")
+                var node = awaitNode(label)
                 while (!node.isClickable) node = node.parent ?: error("Not clickable: $label")
                 check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 SystemClock.sleep(900)
             }
             fun scrollTo(label: String) {
                 repeat(8) {
-                    val active = test.uiAutomation.rootInActiveWindow
-                    check(active.packageName == context.packageName)
+                    val active = activeRoot()
                     if (find(active, label)?.isVisibleToUser == true) return
                     fun scrollable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
                         var result = node.takeIf { it.isScrollable }
@@ -247,8 +260,8 @@ internal class ReadingReportChecks(private val test: Instrumentation) {
             SystemClock.sleep(1200)
             tap("风格")
             scrollTo("像素复古")
-            check(find(test.uiAutomation.rootInActiveWindow, "浅色") != null)
-            check(find(test.uiAutomation.rootInActiveWindow, "暗金浮雕") != null)
+            awaitNode("浅色")
+            awaitNode("暗金浮雕")
             captureUi("shop-reports")
             tap("落日")
             val before = Profiles.value.leaves
@@ -267,36 +280,36 @@ internal class ReadingReportChecks(private val test: Instrumentation) {
                 activity.setContent { CompositionLocalProvider(LocalPalette provides LightPalette) { ReadingReportSheet(sample, onDismiss = {}) } }
             }
             SystemClock.sleep(1800)
-            check(find(test.uiAutomation.rootInActiveWindow, "阅读报告预览") != null)
+            awaitNode("阅读报告预览")
             tap("报告主题：暗金浮雕，未解锁")
             check(Profiles.value.reportStyle == "sunset")
-            check(find(test.uiAutomation.rootInActiveWindow, "试看 · 暗金浮雕") != null)
+            awaitNode("试看 · 暗金浮雕")
             captureUi("preview-locked-theme")
             tap("保存图片")
             check(com.kongye.reader.ui.components.Toast.message == "解锁后即可保存或分享该主题")
-            check(test.uiAutomation.rootInActiveWindow.packageName == context.packageName)
+            check(activeRoot().packageName == context.packageName)
             tap("分享海报")
-            check(test.uiAutomation.rootInActiveWindow.packageName == context.packageName)
+            check(activeRoot().packageName == context.packageName)
             check(Profiles.value.reportStyle == "sunset")
             tap("报告主题：落日，已解锁")
-            check(find(test.uiAutomation.rootInActiveWindow, "试看 · 暗金浮雕") == null)
+            check(find(activeRoot(), "试看 · 暗金浮雕") == null)
             check(Profiles.value.reportStyle == "sunset")
             captureUi("preview-home-mincat")
             tap("主题商城")
             check(com.kongye.reader.ui.Nav.top == com.kongye.reader.ui.Screen.Shop)
             test.runOnMainSync { activity.setContent { CompositionLocalProvider(LocalPalette provides LightPalette) { com.kongye.reader.ui.screens.ShopScreen() } } }
             SystemClock.sleep(1300)
-            check(find(test.uiAutomation.rootInActiveWindow, "桌面图标") != null) { "Theme shop did not open the style tab" }
+            awaitNode("桌面图标")
             scrollTo("暗金浮雕")
             tap("暗金浮雕")
             SystemClock.sleep(1800)
-            check(find(test.uiAutomation.rootInActiveWindow, "暗金浮雕阅读报告局部预览") != null)
+            awaitNode("暗金浮雕阅读报告局部预览")
             captureUi("shop-report-summary")
             tap("试看阅读报告")
             check(com.kongye.reader.ui.Nav.top == com.kongye.reader.ui.Screen.ReportPreview("gold"))
             test.runOnMainSync { activity.setContent { CompositionLocalProvider(LocalPalette provides LightPalette) { StatsScreen(reportTheme = "gold") } } }
             SystemClock.sleep(1800)
-            check(find(test.uiAutomation.rootInActiveWindow, "试看 · 暗金浮雕") != null)
+            awaitNode("试看 · 暗金浮雕")
             check(Profiles.value.reportStyle == "sunset")
             captureUi("shop-report-trial")
             test.runOnMainSync {
@@ -306,13 +319,13 @@ internal class ReadingReportChecks(private val test: Instrumentation) {
             }
             SystemClock.sleep(1300)
             scrollTo("不挂")
-            check(find(test.uiAutomation.rootInActiveWindow, "商城的「挂件」里能换到") == null)
-            check(find(test.uiAutomation.rootInActiveWindow, Shop.catalog.ornaments.first().name) == null)
+            check(find(activeRoot(), "商城的「挂件」里能换到") == null)
+            check(find(activeRoot(), Shop.catalog.ornaments.first().name) == null)
             captureUi("dress-empty-ornaments")
             tap("饰品")
             scrollTo("不戴")
-            check(find(test.uiAutomation.rootInActiveWindow, "—") != null)
-            check(find(test.uiAutomation.rootInActiveWindow, "无") == null)
+            awaitNode("—")
+            check(find(activeRoot(), "无") == null)
             captureUi("dress-no-accessory")
         } finally {
             test.runOnMainSync { Profiles.update { previousProfile }; activity.finish() }

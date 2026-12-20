@@ -985,6 +985,11 @@
    {
     "res": "shop_motion_flypig_4",
     "motion": ""
+   },
+   {
+    "res": "shop_motion_flypig_5",
+    "motion": "",
+    "hiddenBy": "A"
    }
   ],
   "motions": [

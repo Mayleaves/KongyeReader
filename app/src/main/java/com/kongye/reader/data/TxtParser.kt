@@ -146,7 +146,7 @@ object TxtParser {
         for (k in marks.indices) {
             val start = minOf(marks[k].second, len)
             val end = if (k + 1 < marks.size) maxOf(start, minOf(marks[k + 1].second - 1, len)) else len
-            chapters += Chapter(marks[k].first, start, end)
+            chapters += Chapter(marks[k].first, start, end, automaticTitle = k == 0)
         }
         // “开篇”没有内容就去掉；开头那种整页目录（只有标题没有正文、后面又出现同名章）也去掉
         val real = chapters.filter { it.end > it.start }.map { it.title }.toHashSet()
@@ -155,7 +155,13 @@ object TxtParser {
             else if (idx == 0) false
             else c.title !in real
         }
-        if (chapters.size <= 1) chapters = splitEven(content)
+        // 单个真实标题也要保留。超长单章仍按原来的大小分节，避免整本同时排版。
+        if (marks.size == 1) chapters = splitEven(content)
+        else if (chapters.size == 1 && len > 12000) {
+            val heading = chapters.single().title
+            chapters = splitEven(content)
+            chapters[0] = chapters[0].copy(title = heading, automaticTitle = false)
+        }
         return Parsed(content, chapters)
     }
 
@@ -369,12 +375,51 @@ object TxtParser {
     }
 
     private val synthetic = Regex("^(开篇|正文|第 \\d+ 节)$")
+    private val numberedSection = Regex("^第 \\d+ 节$")
+
+    /** 旧版在长段中硬切时会多跳过一个字。正文文件中仍有这个字，只需修正范围。 */
+    fun recoverSections(text: String, toc: List<Chapter>): List<Chapter> =
+        recoverSections(text.length, toc, text::getOrNull)
+
+    fun recoverSections(length: Int, toc: List<Chapter>, charAt: (Int) -> Char?): List<Chapter> {
+        if (toc.none { it.automaticTitle == null && numberedSection.matches(it.title) }) return toc
+        val fixed = toc.toMutableList()
+        for (i in fixed.indices) {
+            val c = fixed[i]
+            if (c.automaticTitle != null || !numberedSection.matches(c.title)) continue
+            val end = c.end
+            val next = fixed.getOrNull(i + 1)
+            if (end !in 0 until length || (next?.start ?: length) != end + 1) continue
+            val skipped = charAt(end) ?: continue
+            if (skipped == '\n') continue
+            // 补回的字符是代理对的高位时，整对都归下一节。
+            if (next != null && skipped.isHighSurrogate() && charAt(end + 1)?.isLowSurrogate() == true) {
+                fixed[i + 1] = next.copy(start = end)
+            } else {
+                fixed[i] = c.copy(end = end + 1)
+            }
+        }
+        return fixed
+    }
 
     /** 已经导入的书重新分章：把原来的标题放回正文再认一遍（自动起的“开篇”“第 N 节”不放） */
     fun restoreTitles(old: BookContent): String {
+        val toc = old.chapters
+        // 旧版没有来源字段，只有编号和每个分节断点都符合原规则时才推断为自动节。
+        val legacy = toc.size > 1 && old.text.length > 12000 && toc.indices.all { i ->
+            val c = toc[i]
+            c.automaticTitle == null && c.title == "第 ${i + 1} 节" &&
+                (i == toc.lastIndex || c.end - c.start in 10000..13000)
+        }
+        fun generated(c: Chapter): Boolean = synthetic.matches(c.title) &&
+            (c.automaticTitle ?: (legacy || !numberedSection.matches(c.title)))
+        // 强制分节不是换行。保留原文，也保留长篇开头唯一的真实标题。
+        if (toc.size > 1 && (1..toc.lastIndex).all { generated(toc[it]) }) {
+            return if (generated(toc.first())) old.text else toc.first().title + "\n\n" + old.text
+        }
         val sb = StringBuilder(old.text.length + old.chapters.size * 24)
         for (c in old.chapters) {
-            if (!synthetic.matches(c.title)) sb.append(c.title).append("\n\n")
+            if (!generated(c)) sb.append(c.title).append("\n\n")
             sb.append(old.text, c.start, c.end).append("\n\n")
         }
         return sb.toString()
@@ -386,7 +431,7 @@ object TxtParser {
     private fun splitEven(content: String): ArrayList<Chapter> {
         val out = ArrayList<Chapter>()
         if (content.length <= 12000) {
-            out += Chapter("正文", 0, content.length)
+            out += Chapter("正文", 0, content.length, automaticTitle = true)
             return out
         }
         var s = 0
@@ -394,12 +439,13 @@ object TxtParser {
         while (s < content.length) {
             var e = minOf(content.length, s + 10000)
             if (e < content.length) {
-                val nl = content.indexOf('\n', e)
-                e = if (nl in 0..(e + 3000)) nl else e
+                val nl = (e..minOf(e + 3000, content.lastIndex)).firstOrNull { content[it] == '\n' }
+                if (nl != null) e = nl
+                else if (content[e - 1].isHighSurrogate() && content[e].isLowSurrogate()) e++
             }
-            out += Chapter("第 $k 节", s, e)
+            out += Chapter("第 $k 节", s, e, automaticTitle = true)
             k++
-            s = e + 1
+            s = if (content.getOrNull(e) == '\n') e + 1 else e
         }
         return out
     }

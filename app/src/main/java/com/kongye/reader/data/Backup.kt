@@ -4,8 +4,6 @@ import android.net.Uri
 import android.util.Base64
 import com.kongye.reader.KongyeReaderApp
 import kotlinx.serialization.Serializable
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -15,9 +13,6 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 /** WebDAV 账号：存在 cloud.json，不进备份包 */
 @Serializable
@@ -36,7 +31,6 @@ data class CloudConfig(
  * 词典和字体是安装包里解出来的，不打包；WebDAV 密码也不打包。
  */
 object Backup {
-    private val skipTop = setOf("dict", "fonts", CLOUD_FILE)
     private const val CLOUD_FILE = "cloud.json"
     private const val MARK = "kongye-reader-backup"
     private const val DIR = "KongyeReader"
@@ -46,65 +40,11 @@ object Backup {
 
     fun saveCloud(c: CloudConfig) = Store.write(CLOUD_FILE, CloudConfig.serializer(), c)
 
-    private fun flushAll() {
-        Library.flush()
-        Profiles.flush()
-    }
+    @Synchronized
+    fun write(out: OutputStream) = BackupArchive.write(Store.root, out)
 
-    fun write(out: OutputStream) {
-        flushAll()
-        val root = Store.root
-        ZipOutputStream(out.buffered()).use { zip ->
-            zip.putNextEntry(ZipEntry("$MARK.txt"))
-            zip.write("空叶阅读备份 ${Date()}".toByteArray())
-            zip.closeEntry()
-            root.walkTopDown()
-                .onEnter { it == root || it.relativeTo(root).invariantSeparatorsPath.substringBefore('/') !in skipTop }
-                .filter { it.isFile && !it.name.endsWith(".tmp") && it.relativeTo(root).invariantSeparatorsPath.substringBefore('/') !in skipTop }
-                .forEach { f ->
-                    zip.putNextEntry(ZipEntry(f.relativeTo(root).invariantSeparatorsPath))
-                    f.inputStream().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                }
-        }
-    }
-
-    fun toBytes(): ByteArray = ByteArrayOutputStream().also { write(it) }.toByteArray()
-
-    /** 恢复：先确认是空叶阅读的备份，再整个替换书和记录，然后重新载入 */
-    fun restore(input: InputStream) {
-        val tmp = File(KongyeReaderApp.app.cacheDir, "restore-${System.nanoTime()}")
-        try {
-            var valid = false
-            ZipInputStream(input.buffered()).use { zip ->
-                while (true) {
-                    val e = zip.nextEntry ?: break
-                    val name = e.name
-                    if (name == "$MARK.txt") valid = true
-                    if (e.isDirectory || name.contains("..") || name.startsWith("/")) continue
-                    val f = File(tmp, name)
-                    f.parentFile?.mkdirs()
-                    f.outputStream().use { zip.copyTo(it) }
-                }
-            }
-            if (!valid) throw IOException("这不是空叶阅读的备份文件")
-            val root = Store.root
-            File(root, "books").deleteRecursively()
-            tmp.walkTopDown().filter { it.isFile && it.name != "$MARK.txt" }.forEach { f ->
-                val dest = File(root, f.relativeTo(tmp).path)
-                dest.parentFile?.mkdirs()
-                f.copyTo(dest, overwrite = true)
-            }
-        } finally {
-            tmp.deleteRecursively()
-        }
-        Settings.load()
-        Library.load()
-        Stats.load()
-        CatRest.load()
-        Profiles.load()
-        Profiles.syncReading(Stats.sessions.value)
-    }
+    @Synchronized
+    fun restore(input: InputStream) = BackupArchive.restore(Store.root, input)
 
     fun restore(uri: Uri) {
         val input = KongyeReaderApp.app.contentResolver.openInputStream(uri) ?: throw IOException("打不开这个文件")
@@ -161,23 +101,28 @@ object Backup {
         }
     }
 
-    private fun put(c: CloudConfig, url: String, bytes: ByteArray) {
+    private fun put(c: CloudConfig, url: String, archive: File) {
         val conn = open(c, url, "PUT")
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/zip")
-        conn.setFixedLengthStreamingMode(bytes.size)
-        conn.outputStream.use { it.write(bytes) }
-        check(conn, "上传失败")
-        conn.disconnect()
+        try {
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/zip")
+            conn.setFixedLengthStreamingMode(archive.length())
+            conn.outputStream.use { out -> archive.inputStream().use { it.copyTo(out, 64 * 1024) } }
+            check(conn, "上传失败")
+        } finally { conn.disconnect() }
     }
 
     /** 上传两份：latest（恢复用）和带日期的（同一天覆盖） */
+    @Synchronized
     fun upload(c: CloudConfig) {
         if (base(c).isEmpty()) throw IOException("先填 WebDAV 地址")
-        val bytes = toBytes()
-        val dir = folder(c)
-        put(c, "$dir/$MARK-latest.zip", bytes)
-        put(c, "$dir/$MARK-${SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())}.zip", bytes)
+        val archive = File.createTempFile("upload-", ".zip", KongyeReaderApp.app.cacheDir)
+        try {
+            archive.outputStream().use { write(it) }
+            val dir = folder(c)
+            put(c, "$dir/$MARK-latest.zip", archive)
+            put(c, "$dir/$MARK-${SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())}.zip", archive)
+        } finally { archive.delete() }
         saveCloud(cloud().copy(lastBackup = System.currentTimeMillis(), lastError = ""))
         Profiles.count("backup")
     }
@@ -187,15 +132,12 @@ object Backup {
         // 新目录优先；升级前的旧目录及原有根目录备份仍可恢复。
         for (dir in listOf("${base(c)}/$DIR", "${base(c)}/$LEGACY_DIR", base(c))) {
             val conn = open(c, "$dir/$MARK-latest.zip", "GET")
-            if (conn.responseCode == 404) {
-                conn.disconnect()
-                continue
-            }
-            check(conn, "下载失败")
-            val bytes = conn.inputStream.use { it.readBytes() }
-            conn.disconnect()
-            restore(ByteArrayInputStream(bytes))
-            return
+            try {
+                if (conn.responseCode == 404) continue
+                check(conn, "下载失败")
+                conn.inputStream.use { restore(it) }
+                return
+            } finally { conn.disconnect() }
         }
         throw IOException("云端还没有备份")
     }
@@ -261,13 +203,19 @@ object Backup {
     }
 
     /** 离开应用时：开了自动备份、距上次超过一天，就悄悄传一份 */
+    @Synchronized
     fun autoIfDue() {
         val c = cloud()
         if (!c.auto || base(c).isEmpty() || System.currentTimeMillis() - c.lastBackup < 24 * 3600_000L) return
         try {
             upload(c)
         } catch (e: Exception) {
-            saveCloud(cloud().copy(lastError = e.message ?: "自动备份失败"))
+            // 存储空间不足时，连失败原因也可能无法落盘。
+            try {
+                saveCloud(cloud().copy(lastError = e.message ?: "自动备份失败"))
+            } catch (_: IOException) {
+                com.kongye.reader.ui.components.Toast.show("自动备份失败，请检查可用空间")
+            }
         }
     }
 }

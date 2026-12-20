@@ -32,16 +32,15 @@ internal class CloudBackupChecks(private val test: Instrumentation) {
             check(partial.incomplete && partial.backups.size==4)
             dav.failLegacy=false
 
-            val probe=File(test.targetContext.filesDir,"cloud-restore-probe.txt")
             val old=dated.first { it.title=="2026.11.16" }
-            probe.writeText("local")
+            Settings.update { it.copy(fontSize=22) }
             Backup.download(c,old)
-            check(probe.readText()=="day16") { "Selected historical backup was not restored" }
+            check(Settings.value.fontSize==16) { "Selected historical backup was not restored" }
             check(dav.requests.last { it.first=="GET" }.second.endsWith("/kongye-reader/kongye-reader-backup-20261116.zip"))
-            probe.writeText("keep")
+            Settings.update { it.copy(fontSize=23) }
             val missing=old.copy(name="kongye-reader-backup-20261114.zip",url=dav.base+"/kongye-reader/kongye-reader-backup-20261114.zip")
             check(runCatching { Backup.download(c,missing) }.isFailure)
-            check(probe.readText()=="keep") { "Missing selected backup must not fall back to another day" }
+            check(Settings.value.fontSize==23) { "Missing selected backup must not fall back to another day" }
 
             val day17=dated.first { it.title=="2026.11.17" }
             dav.rejectDeletes+=old.url.removePrefix(dav.origin)
@@ -63,7 +62,6 @@ internal class CloudBackupChecks(private val test: Instrumentation) {
             check(writes.size==2 && writes.all { it.startsWith("/dav/KongyeReader/") })
             check(writes.any { it.endsWith("-latest.zip") })
             check(dav.files.containsKey("/dav/private-notes.txt"))
-            probe.delete()
 
             val unicode=dav.origin+"/dav/阅读 空间/KongyeReader"
             check(cloudBackupUrl(unicode,"kongye-reader-backup-20261118.zip")!=null)
@@ -106,7 +104,8 @@ internal class MockDav: Closeable {
         files["/dav/private-notes.txt"]="untouched".toByteArray()
     }
     private fun zip(value: String): ByteArray = ByteArrayOutputStream().also { out -> ZipOutputStream(out).use { zip ->
-        for((name,text) in mapOf("kongye-reader-backup.txt" to "fixture","cloud-restore-probe.txt" to value)) {
+        val size=value.removePrefix("day").toIntOrNull() ?: 19
+        for((name,text) in mapOf("kongye-reader-backup.txt" to "fixture","library.json" to "[]","settings.json" to """{"fontSize":$size}""")) {
             zip.putNextEntry(ZipEntry(name));zip.write(text.toByteArray());zip.closeEntry()
         }
     } }.toByteArray()

@@ -4,11 +4,8 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
-import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.setContent
@@ -37,8 +34,6 @@ import com.kongye.reader.ui.components.DashboardCat
 import com.kongye.reader.ui.theme.LightPalette
 import com.kongye.reader.ui.theme.LocalPalette
 import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /** Real pointer gestures, portrait/landscape geometry, and rendered layer invariants. */
@@ -97,15 +92,20 @@ internal class ShopGestureChecks(private val test: Instrumentation, private val 
         n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
 
     private fun selected(label: String) {
-        val all=nodes()
-        val targets=all.filter { label in labels(it) }
-        val selected=all.filter { it.config.getOrNull(SemanticsProperties.Selected)==true }
-        val correct=targets.any { target -> selected.any { it.boundsInRoot.contains(target.boundsInRoot.center) } }
-        if(!correct) {
-            log.append("Expected $label; targets=${targets.map { it.boundsInRoot }}; selected=${selected.map { labels(it) to it.boundsInRoot }}\n")
-            screenshot("failed-selection").recycle()
+        // 导航返回时内容和标签在不同帧完成重排，等待目标真正进入选中区域。
+        val deadline = SystemClock.uptimeMillis() + 4500
+        while (true) {
+            val all = nodes()
+            val targets = all.filter { label in labels(it) }
+            val selected = all.filter { it.config.getOrNull(SemanticsProperties.Selected) == true }
+            if (targets.any { target -> selected.any { it.boundsInRoot.contains(target.boundsInRoot.center) } }) break
+            if (SystemClock.uptimeMillis() >= deadline) {
+                log.append("Expected $label; targets=${targets.map { it.boundsInRoot }}; selected=${selected.map { labels(it) to it.boundsInRoot }}\n")
+                screenshot("failed-selection").recycle()
+                error("Swipe did not select $label")
+            }
+            SystemClock.sleep(80)
         }
-        check(correct) { "Swipe did not select $label" }
         log.append("Selected tab: $label\n")
     }
 
@@ -204,17 +204,20 @@ internal class ShopGestureChecks(private val test: Instrumentation, private val 
         screenshot("dress-landscape").recycle()
         back()
         val shopLandscape=names.map { catBounds(it).width }
-        for(i in names.indices) check(shopLandscape[i]>shopPortrait[i]*1.4f) { "${names[i]} remained tiny in landscape shop: $shopPortrait -> $shopLandscape" }
+        // 商城采用 Adaptive(108.dp)，横屏增加列数。每张预览仍应完整、等宽且有足够的触控面积。
+        val minCard = 108f * activity.resources.displayMetrics.density - 1f
+        val cards = (names + "鎏金墨团").map { catBounds(it) }
+        check(cards.all { it.width >= minCard && it.height >= minCard && abs(it.top - cards.first().top) < 1f }) {
+            "Landscape shop row is clipped or undersized: $cards"
+        }
+        check(cards.zipWithNext().all { (a, b) -> a.right < b.left && abs(a.width - b.width) <= 1f })
         screenshot("shop-landscape").recycle()
         log.append("Native cat widths: shop $shopPortrait -> $shopLandscape; dress $dressPortrait -> $dressLandscape\n")
         orient(false)
     }
 
     private fun screenshot(name: String): Bitmap {
-        val bitmap=Bitmap.createBitmap(activity.window.decorView.width,activity.window.decorView.height,Bitmap.Config.ARGB_8888)
-        val done=CountDownLatch(1); var status=-1
-        test.runOnMainSync { PixelCopy.request(activity.window,bitmap,{status=it;done.countDown()},Handler(Looper.getMainLooper())) }
-        check(done.await(3,TimeUnit.SECONDS) && status==PixelCopy.SUCCESS)
+        val bitmap = test.captureWindow(activity)
         File(output,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
         return bitmap
     }

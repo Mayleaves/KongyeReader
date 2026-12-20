@@ -102,7 +102,15 @@ internal class CloudBackupUiChecks(private val test: Instrumentation) {
                     test.runOnMainSync { activity.setContent {
                         CompositionLocalProvider(LocalPalette provides palette) { BackupScreen() }
                     } }
-                    waitFor("备份到云端");SystemClock.sleep(600);capture(name)
+                    waitFor("备份到云端")
+                    if (android.os.Build.VERSION.SDK_INT >= 37) {
+                        val granted = activity.checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                        check(nodes().any { "允许局域网访问" in labels(it) } == !granted)
+                        check(activity.hasWindowFocus()) { "Unexpected automatic permission prompt" }
+                    }
+                    SystemClock.sleep(600)
+                    capture(name)
                 }
                 test.runOnMainSync { activity.setContent {
                     CompositionLocalProvider(LocalPalette provides LightPalette) {
@@ -123,7 +131,7 @@ internal class CloudBackupUiChecks(private val test: Instrumentation) {
                 val end=SystemClock.uptimeMillis()+8000
                 while(!restored.get() && SystemClock.uptimeMillis()<end)SystemClock.sleep(100)
                 check(restored.get())
-                check(File(test.targetContext.filesDir,"cloud-restore-probe.txt").readText()=="day18")
+                check(com.kongye.reader.data.Settings.value.fontSize==18)
                 File(test.targetContext.filesDir,"cloud-backup-test-result.txt").appendText("\nPASS UI: choose historical date, cancel restore, select exactly two backups, confirm deletion, preserve unselected files, restore selected date")
             } catch(t: Throwable) {
                 runCatching { capture("failure") }

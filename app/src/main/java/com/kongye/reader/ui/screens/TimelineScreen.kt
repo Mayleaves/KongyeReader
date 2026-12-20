@@ -65,7 +65,7 @@ fun TimelineScreen() {
     val sessions by Stats.sessions.collectAsState()
     val today = Stats.today()
     var day by remember { mutableStateOf(today) }
-    val list = remember(sessions, day) { sessions.filter { Stats.date(it.start) == day }.sortedBy { it.start } }
+    val list = remember(sessions, day) { Stats.inPeriod(sessions, day).sortedBy { it.start } }
     val byDay = remember(sessions) { Stats.byDay(sessions) }
     val total = list.sumOf { it.millis }
     val navPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()

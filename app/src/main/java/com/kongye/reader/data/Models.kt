@@ -34,9 +34,9 @@ data class Book(
 @Serializable
 data class Bookmark(val chapter: Int, val offset: Int, val excerpt: String, val createdAt: Long)
 
-/** 章节在 content.txt 里的范围（不含标题） */
+/** 章节在 content.txt 里的范围（不含标题）。旧目录没有记录标题是否自动生成。 */
 @Serializable
-data class Chapter(val title: String, val start: Int, val end: Int)
+data class Chapter(val title: String, val start: Int, val end: Int, val automaticTitle: Boolean? = null)
 
 /** 一次连续阅读：从打开书到离开（或长时间没翻页） */
 @Serializable
@@ -53,6 +53,9 @@ data class Session(
     /** 保留当次实际来访的动物和书籍长度，装扮变化或删书后不改写历史。 */
     val gardenAnimal: String = "",
     val bookChars: Long = 0,
+    /** 旧记录只有总时长与会话起止时间。新记录保留暂停间隔和真正读完的时刻。 */
+    val activeSpans: List<ReadingSpan> = emptyList(),
+    val finishedAt: Long? = null,
 )
 
 @Serializable

@@ -57,7 +57,7 @@ internal data class AnimalPart(
     }
 }
 
-private data class LayerSpec(val res: String, val part: AnimalPart?)
+private data class LayerSpec(val res: String, val part: AnimalPart?, val hiddenBy: String)
 private object AnimalRecipes {
     val all: Map<String, List<LayerSpec>> by lazy {
         val raw = KongyeReaderApp.app.assets.open("animal_motion.json").bufferedReader().use { it.readText() }
@@ -76,20 +76,20 @@ private object AnimalRecipes {
             val ls = recipe.getJSONArray("layers")
             (0 until ls.length()).map { i ->
                 val layer = ls.getJSONObject(i)
-                LayerSpec(layer.getString("res"), parts[layer.getString("motion")])
+                LayerSpec(layer.getString("res"), parts[layer.getString("motion")], layer.optString("hiddenBy"))
             }
         }
     }
 }
 
-internal class AnimalLayer(val painter: Painter, val part: AnimalPart?)
+internal class AnimalLayer(val painter: Painter, val part: AnimalPart?, val hiddenBy: String = "")
 
 @Composable
 internal fun animalLayers(id: String): List<AnimalLayer> {
     val specs = remember(id) { AnimalRecipes.all[id].orEmpty() }
     return specs.mapNotNull { layer ->
         val res = remember(layer.res) { Shop.drawable(layer.res) }
-        if (res == 0) null else AnimalLayer(painterResource(res), layer.part)
+        if (res == 0) null else AnimalLayer(painterResource(res), layer.part, layer.hiddenBy)
     }
 }
 
@@ -107,10 +107,13 @@ internal fun DrawScope.withAnimalPart(
 }
 
 /** Shared renderer also used by device checks of the original/rest pose and each moving part. */
-internal fun DrawScope.drawAnimalLayers(animal: ShopAnimal, layers: List<AnimalLayer>, seconds: Float, k: Float, ox: Float, oy: Float) {
-    for (layer in layers) withAnimalPart(animal, layer.part, seconds, k, ox, oy) {
-        withTransform({ translate(ox, oy) }) {
-            with(layer.painter) { draw(androidx.compose.ui.geometry.Size(animal.vb[2] * k, animal.vb[3] * k)) }
+internal fun DrawScope.drawAnimalLayers(animal: ShopAnimal, layers: List<AnimalLayer>, seconds: Float, k: Float, ox: Float, oy: Float, pieces: List<Piece> = emptyList()) {
+    for (layer in layers) {
+        if (layer.hiddenBy.isNotEmpty() && pieces.any { it.slot == layer.hiddenBy }) continue
+        withAnimalPart(animal, layer.part, seconds, k, ox, oy) {
+            withTransform({ translate(ox, oy) }) {
+                with(layer.painter) { draw(androidx.compose.ui.geometry.Size(animal.vb[2] * k, animal.vb[3] * k)) }
+            }
         }
     }
 }

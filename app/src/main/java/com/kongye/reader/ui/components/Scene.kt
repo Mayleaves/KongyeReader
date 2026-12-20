@@ -19,6 +19,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.core.graphics.toColorInt
 import com.kongye.reader.data.OrnamentSlot
 import com.kongye.reader.data.Shop
 import com.kongye.reader.data.ShopBackground
@@ -60,7 +61,7 @@ fun GardenBackdrop(
         clipRect {
             translate(ox, oy) { with(painter) { draw(Size(vw * k, vh * k)) } }
             bg.sign?.let { st ->
-                val color = runCatching { Color(android.graphics.Color.parseColor(st.color)) }.getOrDefault(Color.White)
+                val color = runCatching { Color(st.color.toColorInt()) }.getOrDefault(Color.White)
                 // 字多了缩小一点，别冲出路牌
                 val shrink = if (sign.length <= 4) 1f else 4f / sign.length
                 val style = TextStyle(

@@ -409,7 +409,7 @@ private fun <T> Grid(
     }
     if (items.size > limit) {
         Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
-            GhostButton(if (expanded) "收起" else "展开全部（${items.size}）", if (expanded) Ico.CHEVRON_UP else Ico.CHEVRON_DOWN, color = c.ink) {
+            GhostButton(if (expanded) "收起" else "展开全部（${items.size}）", ico = if (expanded) Ico.CHEVRON_UP else Ico.CHEVRON_DOWN, color = c.ink) {
                 expanded = !expanded
             }
         }

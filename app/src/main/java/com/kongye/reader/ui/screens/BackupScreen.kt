@@ -1,6 +1,10 @@
 package com.kongye.reader.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -62,6 +66,7 @@ import com.kongye.reader.ui.theme.scrollContentWidth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,19 +93,27 @@ fun BackupScreen() {
             val err = withContext(Dispatchers.IO) { runCatching { work() }.exceptionOrNull() }
             busy = ""
             cloud = Backup.cloud()
-            Toast.show(err?.message ?: done)
+            Toast.show(if (err == null) done else err.message?.takeIf { it.isNotBlank() } ?: "操作失败，请检查文件或网络后重试")
         }
     }
 
     fun current() = cloud.copy(url = url.text.toString().trim(), user = user.text.toString().trim(), password = pass.text.toString())
+
+    fun saveConfig(config: CloudConfig): Boolean = try {
+        Backup.saveCloud(config)
+        cloud = config
+        true
+    } catch (_: IOException) {
+        Toast.show("保存云端配置失败，请检查可用空间")
+        false
+    }
 
     fun browseCloud(deleting: Boolean) {
         if(busy.isNotEmpty()) return
         val cfg=current()
         if(cfg.url.isBlank()) { Toast.show("先填 WebDAV 地址");return }
         keyboard?.hide()
-        Backup.saveCloud(cfg)
-        cloud=cfg
+        if (!saveConfig(cfg)) return
         browserDeleting=deleting
         browser=cfg
     }
@@ -146,8 +159,7 @@ fun BackupScreen() {
                             T("测试连接",12.sp,c.text2,modifier=Modifier.press(enabled=busy.isEmpty()) {
                                 keyboard?.hide()
                                 val cfg=current()
-                                Backup.saveCloud(cfg)
-                                run("正在连接…","连接成功") { Backup.test(cfg) }
+                                if (saveConfig(cfg)) run("正在连接…","连接成功") { Backup.test(cfg) }
                             }.padding(vertical=10.dp))
                         }
                         Spacer(Modifier.height(8.dp))
@@ -161,8 +173,7 @@ fun BackupScreen() {
                             BackupAction("备份到云端",Ico.UPLOAD,Modifier.weight(1f),primary=true,enabled=busy.isEmpty()) {
                                 keyboard?.hide()
                                 val cfg=current()
-                                Backup.saveCloud(cfg)
-                                run("正在上传…","已备份到云端") { Backup.upload(cfg) }
+                                if (saveConfig(cfg)) run("正在上传…","已备份到云端") { Backup.upload(cfg) }
                             }
                             BackupAction("从云端恢复",Ico.DOWNLOAD,Modifier.weight(1f),enabled=busy.isEmpty()) {
                                 browseCloud(deleting=false)
@@ -180,6 +191,7 @@ fun BackupScreen() {
                             Spacer(Modifier.width(6.dp))
                             T(status,11.sp,if(cloud.lastError.isNotEmpty())c.accent else c.text2,lineHeight=16.sp)
                         }
+                        if (Build.VERSION.SDK_INT >= 37) LocalBackupAccess(enabled = busy.isEmpty())
                         Spacer(Modifier.height(4.dp))
                     }
                 }
@@ -191,8 +203,7 @@ fun BackupScreen() {
                             ValueRow("管理云备份", "历史与删除", chevron = true) { browseCloud(deleting = false) }
                             Box(Modifier.padding(horizontal = 18.dp).fillMaxWidth().height(1.dp).background(c.line))
                             SwitchRow("每天自动备份", cloud.auto, "离开应用时，距上次超过一天就传一份") { enabled ->
-                                cloud = current().copy(auto = enabled)
-                                Backup.saveCloud(cloud)
+                                saveConfig(current().copy(auto = enabled))
                             }
                         },
                     ) { (manage, divider, auto), constraints ->
@@ -243,6 +254,28 @@ fun BackupScreen() {
         )
         browser?.let { config ->
             CloudBackupsSheet(config,browserDeleting,onDismiss={ browser=null },onRestored={ cloud=Backup.cloud();browser=null })
+        }
+    }
+}
+
+/** 公网 WebDAV 不需要此权限。局域网可使用自定义域名，因此不靠 IP 前缀猜测服务器。 */
+@androidx.annotation.RequiresApi(37)
+@Composable
+private fun LocalBackupAccess(enabled: Boolean) {
+    val context = LocalContext.current
+    val permission = Manifest.permission.ACCESS_LOCAL_NETWORK
+    var granted by remember { mutableStateOf(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        granted = allowed
+        if (!allowed) Toast.show("仅局域网备份需要权限，可在系统设置中允许访问附近的设备")
+    }
+    if (!granted) {
+        val c = K.c
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            T("备份到局域网设备时需要授权", 11.sp, c.text2, modifier = Modifier.weight(1f))
+            T("允许局域网访问", 12.sp, c.ink, modifier = Modifier.press(enabled = enabled) {
+                request.launch(permission)
+            }.padding(start = 8.dp, top = 12.dp, bottom = 12.dp))
         }
     }
 }

@@ -48,7 +48,7 @@ internal class AnimationScopeChecks(private val test: Instrumentation) {
                             for (row in ids.chunked(6)) Row(Modifier.fillMaxWidth()) {
                                 for (id in row) Column(Modifier.weight(1f)) {
                                     Creature(id,Modifier.fillMaxWidth().height(52.dp).onGloballyPositioned { bounds["small-$id"]=it.boundsInWindow() },
-                                        outfit=mapOf("G" to "acc-G-tailbow"),leaf=id in Shop.kongyeCats,faceLeft=true)
+                                        outfit=mapOf("A" to "acc-A-crown", "G" to "acc-G-tailbow"),leaf=id in Shop.kongyeCats,faceLeft=true)
                                     BasicText(id,style=TextStyle(color=Color.Black,fontSize=8.sp))
                                 }
                                 repeat(6-row.size) { Spacer(Modifier.weight(1f)) }

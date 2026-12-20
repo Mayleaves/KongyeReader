@@ -3,6 +3,8 @@
 
     <!-- 联网用于 WebDAV 云备份及进入应用时自动或手动检查更新；书和阅读记录只在本机 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17 起，只有 WebDAV 用户主动启用局域网访问时才申请。 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- 检查更新：下好的安装包交给系统安装 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

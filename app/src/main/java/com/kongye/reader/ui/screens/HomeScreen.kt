@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -135,11 +137,11 @@ fun HomeScreen() {
     var fingerPosition by remember { mutableStateOf<Offset?>(null) }
     var homeOrigin by remember { mutableStateOf(Offset.Zero) }
     val buttonBounds = remember { mutableMapOf<String, Rect>() }
-    fun Modifier.excludeFromGaze(key: String): Modifier = onGloballyPositioned {
+    fun Modifier.excludeFromGaze(key: String): Modifier = testTag("home-$key").onGloballyPositioned {
         buttonBounds[key] = it.boundsInRoot()
     }
     var catEyeCenter by remember { mutableStateOf(Offset.Zero) }
-    var catHeadTop by remember { mutableStateOf(0f) }
+    var catHeadTop by remember { mutableFloatStateOf(0f) }
     var speech by remember { mutableStateOf("") }
     var speechSignal by remember { mutableIntStateOf(0) }
     var speechVisible by remember { mutableStateOf(false) }

@@ -124,7 +124,7 @@ fun GardenScreen(preview: String? = null) {
     val ground = if (c.dark) Color(0xFF141415) else Color(0xFFF6F6F6)
     val profile by Profiles.state.collectAsState()
     // 猫园里来的动物按装扮里选的顺序轮着来；看板猫还是原来的彩色小猫
-    val cast = profile.gardenAnimals.filter { it == Shop.MASCOT || profile.has(it) }.ifEmpty { listOf(Shop.MASCOT) }
+    val cast = profile.gardenAnimals.filter { Shop.wearer(it) != null && profile.has(it) }.ifEmpty { listOf(Shop.MASCOT) }
     val height = windowSize.height
 
     Box(Modifier.fillMaxSize().background(ground)) {
@@ -279,7 +279,7 @@ private fun GardenAnimal(
     }
     val pos = held ?: home
     val cat = who in Shop.kongyeCats
-    val replacesGround = !cat && profile.outfits[who]?.get("H")?.let { Shop.accessory(it) } != null
+    val replacesGround = profile.outfits[who]?.get("H")?.let { Shop.accessory(it) } != null
     // 动物的 SVG 四周留白比猫多，画大一点看起来才一样大；脚落在格子里的高度也不一样
     val size = if (cat) spot.size else spot.size * 1.3f
     val feet = if (cat) 0.9f else 0.86f
@@ -324,6 +324,7 @@ private fun GardenAnimal(
                     minimal = who == Shop.MINCAT,
                     gold = who == Shop.GOLDCAT,
                     goldMin = who == Shop.GOLDMIN,
+                    outfit = profile.outfits[who].orEmpty(),
                 )
             } else Creature(who, body, size = size.dp, flip = spot.flip, shadow = lift < 0.01f, animate = true)
         }
