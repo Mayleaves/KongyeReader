@@ -25,8 +25,8 @@ android {
         applicationId = "com.kongye.reader"
         minSdk = 26
         targetSdk = 37
-        versionCode = 38
-        versionName = "2.1.6"
+        versionCode = 39
+        versionName = "2.1.7"
         testInstrumentationRunner = "com.kongye.reader.VisualRegression"
     }
 

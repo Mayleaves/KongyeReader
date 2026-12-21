@@ -48,7 +48,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kongye.reader.R
@@ -414,11 +413,7 @@ private fun ItemSheet(id: String?, profile: Profile, tryOn: (String) -> Unit, on
             profile.leaves >= price -> InkButton("用 $price 片叶子换", Modifier.fillMaxWidth(), height = 52.dp) {
                 if (Profiles.buy(item)) Toast.show("换到了「${Shop.nameOf(item)}」")
             }
-            else -> {
-                InkButton("叶子不够，还差 ${price - profile.leaves} 片", Modifier.fillMaxWidth(), height = 52.dp, color = c.chip, textColor = c.text2) {}
-                Spacer(Modifier.height(4.dp))
-                T("读一分钟书得一片叶子，完成成就还有奖励", 12.sp, c.text2, modifier = Modifier.fillMaxWidth(), align = TextAlign.Center)
-            }
+            else -> InkButton("叶子不够，还差 ${price - profile.leaves} 片", Modifier.fillMaxWidth(), height = 52.dp, color = c.chip, textColor = c.text2) {}
         }
         Spacer(Modifier.height(4.dp))
         Row(Modifier.align(Alignment.CenterHorizontally)) {
